@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: EUPL-1.2
 
 // ip-tool-for-axis – GNOME app for finding Axis devices and doing their basic configuration,
 // modeled on the AXIS IP Utility.
@@ -70,6 +70,15 @@ func showAbout(app *adw.Application) {
 	d.SetVersion(version)
 	d.SetComments("Find Axis devices on the network and do their basic configuration – " +
 		"inspired by the AXIS IP Utility.\n\nNot an official product of Axis Communications AB.")
-	d.SetLicenseType(gtk.LicenseAGPL30)
+	// Gtk.License has no EUPL value (GTK 4.14), so show the official EUPL notice as custom text.
+	d.SetLicenseType(gtk.LicenseCustom)
+	d.SetLicense("Licensed under the EUPL, Version 1.2 or – as soon as they will be approved by the " +
+		"European Commission – subsequent versions of the EUPL (the \"Licence\").\n\n" +
+		"You may obtain a copy of the Licence at:\n" +
+		"https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12\n\n" +
+		"Unless required by applicable law or agreed to in writing, software distributed under the " +
+		"Licence is distributed on an \"AS IS\" basis, without warranties or conditions of any kind, " +
+		"either express or implied.\n\n" +
+		"See the Licence for the specific language governing permissions and limitations under the Licence.")
 	d.Present(app.ActiveWindow())
 }

@@ -14,3 +14,4 @@ decision supersedes it with a new ADR.
 | [0006](0006-manual-devices-and-input.md) | Manual devices, hostnames/URLs/ranges and their monitoring semantics |
 | [0007](0007-packaging-release-flathub.md) | Packaging, fixed artifacts, Flatpak/Flathub and release metadata |
 | [0008](0008-language-branding-license.md) | English artifacts, unofficial-Axis branding and AGPL licensing |
+| [0009](0009-relicense-eupl-1.2.md) | Relicense to EUPL-1.2 from v0.6.0 |

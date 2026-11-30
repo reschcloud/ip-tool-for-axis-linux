@@ -3,7 +3,7 @@
 Status: the local Flatpak manifest in `packaging/io.github.reschcloud.iptoolforaxis.yml` builds a
 bundle with `make flatpak`; the Flathub submission manifest is prepared in `packaging/flathub/`
 with vendored Go modules. Remaining work is the release tag/commit pin, the sandbox test matrix
-and the actual Flathub submission (target release: **v0.5.0**).
+and the actual Flathub submission (target release: **v0.6.0**).
 
 ## 1. Release preparation (upstream)
 
@@ -30,18 +30,18 @@ The app ID was changed to lowercase reverse-DNS **before** the release:
     where possible)
 - [x] Bump the version to **0.5.0** in the AppStream release notes (already added), update
   `data/io.github.reschcloud.iptoolforaxis.metainfo.xml` screenshot URL to
-  `…/v0.5.0/data/screenshots/main-window.png`.
+  `…/v0.6.0/data/screenshots/main-window.png`.
 - [x] Regenerate the screenshot with the current UI (1400×788, 16:9, current Route/Ping
   columns and action-bar styling). The developer screenshot works with
   `GDK_BACKEND=x11 GSK_RENDERER=cairo` when the Wayland renderer returns no node.
-  The AppStream URL is pinned to `v0.5.0`.
+  The AppStream URL is pinned to `v0.6.0`.
 - [x] Run metadata checks:
   - `desktop-file-validate data/*.desktop`
   - `appstreamcli validate --no-net data/*.metainfo.xml`
   - The desktop category and AppStream category now match (`Network;`).
 - [x] Install transparent 128×128 and 256×256 app icons in the `hicolor` theme under the app ID.
   The symbolic SVG remains available separately.
-- [ ] Tag the release: `git tag -s v0.5.0`, push the tag, create the GitHub release with source
+- [ ] Tag the release: `git tag -s v0.6.0`, push the tag, create the GitHub release with source
   tarball and its SHA256.
 
 ## 2. Make the Flatpak build offline-capable
@@ -57,7 +57,7 @@ Replace the directory source with a pinned tag/commit:
 sources:
   - type: git
     url: https://github.com/reschcloud/ip-tool-for-axis-linux.git
-    tag: v0.5.0
+    tag: v0.6.0
     commit: <tag commit sha>
 ```
 
@@ -149,7 +149,7 @@ Then run `flatpak run io.github.reschcloud.iptoolforaxis` and test the sandbox m
    GitHub user `reschcloud` owns the project. The ID follows the required reverse-DNS pattern.
 2. Open a new-app request / PR in the Flathub process for `flathub/flathub`
    (new-app template) with:
-   - app ID, name, summary, license (AGPL-3.0-or-later), homepage, screenshots,
+   - app ID, name, summary, license (EUPL-1.2), homepage, screenshots,
    - the manifest and generated Go module sources,
    - a short note that `--share=network` and Avahi system D-Bus access are required for
      local network camera discovery,
@@ -173,7 +173,7 @@ Then run `flatpak run io.github.reschcloud.iptoolforaxis` and test the sandbox m
   (both are necessary for this app; prepare the justification).
 - Runtime branch and Go SDK extension version must match the Flathub runtime at submission time.
 - Fill the `commit:` placeholder in `packaging/flathub/io.github.reschcloud.iptoolforaxis.yml`
-  after tagging v0.5.0 (`packaging/flathub/prepare.sh v0.5.0`).
+  after tagging v0.6.0 (`packaging/flathub/prepare.sh v0.6.0`).
 - The vendored Go modules (21 MB) are part of the release source; keep `go mod vendor` in the
   release checklist whenever dependencies change.
 

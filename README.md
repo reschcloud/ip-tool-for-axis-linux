@@ -196,6 +196,12 @@ FLATHUB.md                Flathub release checklist
 Copyright © 2026 Michael Resch
 
 This program is free software: you can redistribute it and/or modify it under the terms of the
-[GNU Affero General Public License](LICENSE) as published by the Free Software Foundation,
-either version 3 of the License, or (at your option) any later version. It is distributed
-without any warranty.
+[European Union Public Licence, version 1.2 (EUPL-1.2)](LICENSE), as published by the European
+Commission. It is distributed without any warranty.
+
+The EUPL is a copyleft licence available in all EU languages and is compatible with the GPLv2,
+GPLv3, LGPL and AGPLv3 (see the appendix of the licence text). Releases up to 0.5.1 were
+published under AGPL-3.0-or-later; from 0.6.0 the source is licensed under EUPL-1.2.
+
+The licences and notices of the bundled Go modules are listed in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and installed with the packages.

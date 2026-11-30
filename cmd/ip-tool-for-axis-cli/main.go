@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: EUPL-1.2
 
 // ip-tool-for-axis-cli – command line tool for finding and configuring Axis devices.
 package main

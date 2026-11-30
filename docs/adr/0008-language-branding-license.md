@@ -1,6 +1,6 @@
 # ADR 0008: English artifacts, unofficial-Axis branding and AGPL
 
-- Status: Accepted
+- Status: Accepted (licence decision superseded by [ADR 0009](0009-relicense-eupl-1.2.md))
 - Date: 2026-11-27
 
 ## Context

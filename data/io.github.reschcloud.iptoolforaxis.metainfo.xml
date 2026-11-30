@@ -4,7 +4,7 @@
   <name>IP Tool for AXIS (Linux)</name>
   <summary>Find and set up Axis network cameras</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>AGPL-3.0-or-later</project_license>
+  <project_license>EUPL-1.2</project_license>
   <developer id="io.github.reschcloud">
     <name>IP Tool for AXIS contributors</name>
   </developer>
@@ -25,7 +25,7 @@
   <screenshots>
     <screenshot type="default">
       <caption>Discovered cameras with status, IPv6 address and ping</caption>
-      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.5.0/data/screenshots/main-window.png</image>
+      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.6.0/data/screenshots/main-window.png</image>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/reschcloud/ip-tool-for-axis-linux</url>
@@ -43,6 +43,13 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-11-30">
+      <description>
+        <p>The project is now licensed under the European Union Public Licence 1.2 (EUPL-1.2), a
+          copyleft licence that is available in all EU languages and explicitly compatible with the
+          GPL, LGPL and AGPL. No functional changes.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-11-27">
       <description>
         <p>New application icon for the desktop launcher, application window, and About dialog.</p>

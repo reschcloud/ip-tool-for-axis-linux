@@ -107,8 +107,9 @@ subcommands. Both use the same core types.
 - The `go.mod` `replace` directives point to GitHub mirrors of `golang.org/x/*` and `go4.org/…`
   (the development environment had no proxy access). They are harmless.
 - App ID: `io.github.reschcloud.iptoolforaxis` (lowercase) in `main.go`, `APP_ID` in the Makefile/
-  install.sh and file names in `data/`/`packaging/`. License: AGPL-3.0-or-later (GPL-3.0 before
-  v0.3.0). The tool is unofficial; do not ship Axis logos.
+  install.sh and file names in `data/`/`packaging/`. License: EUPL-1.2 (AGPL-3.0-or-later in
+  v0.3.0–v0.5.1, GPL-3.0 before v0.3.0); see ADR 0009. The tool is unofficial; do not ship Axis
+  logos.
 - Settings and the manual-device list are stored in `~/.config/ip-tool-for-axis/settings.json`
   (atomic write). The My Axis session lives in
   `~/.config/ip-tool-for-axis/myaxis-session.json` (0600) or `$AXIS_MYAXIS_SESSION`.
@@ -203,3 +204,4 @@ Read the ADRs before changing fundamental behavior:
 - [0006 – manual devices and input](docs/adr/0006-manual-devices-and-input.md)
 - [0007 – packaging, release and Flathub](docs/adr/0007-packaging-release-flathub.md)
 - [0008 – language, branding, license](docs/adr/0008-language-branding-license.md)
+- [0009 – relicensing to EUPL-1.2](docs/adr/0009-relicense-eupl-1.2.md)

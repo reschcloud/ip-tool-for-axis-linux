@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: EUPL-1.2
 
 // Package appupdate checks for releases of the app itself, not camera firmware.
 package appupdate

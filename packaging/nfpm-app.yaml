@@ -11,7 +11,7 @@ description: |
   Find and set up Axis network cameras.
   GNOME app and command line tool (ip-tool-for-axis-cli), modeled on the AXIS IP Utility.
   Not an official product of Axis Communications AB.
-license: AGPL-3.0-or-later
+license: EUPL-1.2
 homepage: https://github.com/reschcloud/ip-tool-for-axis-linux
 
 contents:
@@ -33,6 +33,8 @@ contents:
     dst: /usr/share/icons/hicolor/symbolic/apps/io.github.reschcloud.iptoolforaxis-symbolic.svg
   - src: LICENSE
     dst: /usr/share/licenses/ip-tool-for-axis/LICENSE
+  - src: THIRD_PARTY_LICENSES.md
+    dst: /usr/share/licenses/ip-tool-for-axis/THIRD_PARTY_LICENSES.md
 
 scripts:
   postinstall: packaging/scripts/app-postinstall.sh

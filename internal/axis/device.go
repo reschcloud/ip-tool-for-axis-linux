@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: EUPL-1.2
 
 // Package axis contains the GUI-independent logic: discovery, VAPIX client and data model.
 package axis
