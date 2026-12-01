@@ -69,6 +69,7 @@ func TestClientPrefersIPv6(t *testing.T) {
 	}
 
 	closeIPv6()
+	c.hc.CloseIdleConnections() // don't reuse a pooled connection the closed server owned
 	info, err = c.BasicInfo(ctx)
 	if err != nil {
 		t.Fatal(err)
