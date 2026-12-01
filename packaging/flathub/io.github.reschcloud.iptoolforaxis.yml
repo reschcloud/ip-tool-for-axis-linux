@@ -5,8 +5,8 @@
 # flathub/io.github.reschcloud.iptoolforaxis.
 #
 # Before submitting:
-#   1. Tag the release (v0.6.0) and push it.
-#   2. Replace REPLACE_WITH_TAG_COMMIT with `packaging/flathub/prepare.sh v0.6.0`.
+#   1. Tag the release (v0.7.0) and push it.
+#   2. Replace REPLACE_WITH_TAG_COMMIT with `packaging/flathub/prepare.sh v0.7.0`.
 #   3. Verify an offline build:
 #        flatpak-builder --force-clean --disable-download --repo=repo build-dir \
 #          packaging/flathub/io.github.reschcloud.iptoolforaxis.yml
@@ -49,5 +49,5 @@ modules:
     sources:
       - type: git
         url: https://github.com/reschcloud/ip-tool-for-axis-linux.git
-        tag: v0.6.0
+        tag: v0.7.0
         commit: REPLACE_WITH_TAG_COMMIT

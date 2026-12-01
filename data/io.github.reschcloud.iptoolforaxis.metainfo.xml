@@ -13,19 +13,21 @@
       setup known from the AXIS IP Utility:</p>
     <ul>
       <li>Monitor devices continuously: ping, login status, IPv6 address and network interface</li>
-      <li>Create the first administrator on devices in factory default state and set power line frequency and mounting position</li>
-      <li>Configure IPv4 (DHCP or static), hostname and DNS</li>
+      <li>Create the first administrator on devices in factory default state and set power line frequency, mounting position and IPv6</li>
+      <li>Configure IPv4 (DHCP or static), IPv6, hostname and DNS</li>
+      <li>Talk to the camera via IPv6 when it offers it, with automatic fallback to IPv4</li>
       <li>Set time zone, NTP servers or synchronise the clock</li>
       <li>Live view with PTZ control, zoom/focus, autofocus and lens calibration</li>
       <li>Configure many devices at once: sequential IP addresses, numbered host names or a CSV plan</li>
       <li>Open the web interface (also via link-local IPv6), restart devices or reset them to factory defaults</li>
+      <li>Point out cameras that are on the local network but in a different subnet, with a command that makes them reachable</li>
     </ul>
     <p>Not an official product of Axis Communications AB.</p>
   </description>
   <screenshots>
     <screenshot type="default">
       <caption>Discovered cameras with status, IPv6 address and ping</caption>
-      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.6.0/data/screenshots/main-window.png</image>
+      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.7.0/data/screenshots/main-window.png</image>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/reschcloud/ip-tool-for-axis-linux</url>
@@ -43,6 +45,15 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-01">
+      <description>
+        <p>VAPIX now uses IPv6 when the camera offers it and falls back to IPv4 automatically;
+          the commissioning dialog enables IPv6 by default. Cameras that are found on the local
+          network but sit in a different subnet are marked as such and the app offers a copyable
+          command that makes them reachable. Manually added cameras can be removed with a
+          right-click. Install and update instructions are part of the release notes.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-11-30">
       <description>
         <p>The project is now licensed under the European Union Public Licence 1.2 (EUPL-1.2), a
