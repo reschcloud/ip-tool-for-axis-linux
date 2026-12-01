@@ -414,6 +414,20 @@ func (d *discoverer) resolve(key, host string) {
 	d.mu.Unlock()
 }
 
+// noRoute reports whether an unanswered device is unreachable because its address is in a
+// subnet this computer has no address in. Only mDNS/SSDP results are certainly on-link:
+// multicast does not cross routers, while a manually entered address may be routed.
+func noRoute(dev Device, reachable bool) (flag, known bool) {
+	if dev.Source != SourceMDNS && dev.Source != SourceSSDP {
+		return false, false
+	}
+	foreign, known := ForeignIPv4(dev.IPv4())
+	if !known {
+		return false, false
+	}
+	return !reachable && foreign, true
+}
+
 func (d *discoverer) enrich(dev Device) {
 	ctx, cancel := context.WithTimeout(d.ctx, 6*time.Second)
 	defer cancel()
@@ -479,6 +493,9 @@ func (d *discoverer) enrich(dev Device) {
 	if reachable {
 		upd.Online, upd.LastSeen = true, time.Now()
 	}
+	// Discovered via multicast but no answer: is the address outside every local network?
+	// Then the device is on the same link, but the traffic leaves through the router.
+	upd.NoRouteIPv4, upd.NoRouteIPv4Known = noRoute(dev, reachable)
 	if ctx.Err() == nil || d.ctx.Err() == nil {
 		d.found(upd)
 	}

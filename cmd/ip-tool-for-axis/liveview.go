@@ -36,6 +36,7 @@ type liveView struct {
 
 	pic    *gtk.Picture
 	status *gtk.Label
+	conn   *gtk.Label // IPv4/IPv6 of the VAPIX connection
 	toasts *adw.ToastOverlay
 	play   *gtk.ToggleButton
 
@@ -129,6 +130,11 @@ func (lv *liveView) build(d *axis.Device) {
 	lv.status.AddCSSClass("dim-label")
 	lv.status.SetEllipsize(pango.EllipsizeEnd)
 
+	// which address family the stream runs over (IPv6 is preferred, see ADR 0011)
+	lv.conn = gtk.NewLabel("")
+	lv.conn.AddCSSClass("dim-label")
+	lv.conn.SetTooltipText("")
+
 	lv.play = gtk.NewToggleButton()
 	lv.play.SetIconName("media-playback-pause-symbolic")
 	lv.play.SetTooltipText("Pause the live image")
@@ -150,6 +156,7 @@ func (lv *liveView) build(d *axis.Device) {
 	hb.PackStart(lv.play)
 	bar := gtk.NewActionBar()
 	bar.SetCenterWidget(lv.status)
+	bar.PackEnd(lv.conn)
 
 	// the controls are always visible next to the image when the device has any
 	content := gtk.NewBox(gtk.OrientationHorizontal, 0)
@@ -190,6 +197,20 @@ func (lv *liveView) toast(msg string) {
 	lv.toasts.AddToast(t)
 }
 
+// showConnection names the address family the stream uses: IPv6 when the camera offers it
+// and answers, otherwise IPv4.
+func (lv *liveView) showConnection() {
+	host := lv.c.RemoteHost()
+	fam := axis.AddrFamily(host)
+	if fam == "" {
+		lv.conn.SetText("")
+		lv.conn.SetTooltipText("")
+		return
+	}
+	lv.conn.SetText(fam)
+	lv.conn.SetTooltipText("VAPIX via " + host + " (" + fam + ")")
+}
+
 // ---------------------------------------------------------------- Image
 
 func (lv *liveView) showFrame(img []byte) {
@@ -204,6 +225,7 @@ func (lv *liveView) showFrame(img []byte) {
 	if el := time.Since(lv.fpsSince); el >= time.Second {
 		lv.fps = int(float64(lv.fpsCount)/el.Seconds() + 0.5)
 		lv.fpsCount, lv.fpsSince = 0, time.Now()
+		lv.showConnection()
 	}
 	switch lv.mode {
 	case "live":
@@ -252,13 +274,19 @@ func (lv *liveView) startStream() {
 			case ctx.Err() != nil:
 				return
 			case errors.Is(err, axis.ErrAuth):
-				ui(func() { lv.status.SetText(err.Error()) })
+				ui(func() {
+					lv.status.SetText(err.Error())
+					lv.showConnection()
+				})
 				return
 			case errors.Is(err, axis.ErrNotSupported):
 				lv.pollSnapshots(ctx, ui)
 				return
 			}
-			ui(func() { lv.status.SetText(fmt.Sprintf("Stream interrupted (%v) – reconnecting…", err)) })
+			ui(func() {
+				lv.status.SetText(fmt.Sprintf("Stream interrupted (%v) – reconnecting…", err))
+				lv.showConnection()
+			})
 			select {
 			case <-ctx.Done():
 				return

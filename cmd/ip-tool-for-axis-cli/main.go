@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,6 +39,7 @@ Commands:
   info     <ip>                                     Show model, firmware, network
   init     <ip> [-u root]                           Create the first admin (factory state),
                 [-freq 50] [-mount ceiling]         set power line frequency/mounting position
+                [-ipv6=true]                        and enable/disable IPv6
   net      <ip> (-dhcp | -ip A/PREFIX [-gw G])
                 [-hostname H] [-dns A,B]            Configure network
   time     <ip> [-tz Europe/Vienna] [-sync=true]
@@ -105,8 +107,31 @@ func main() {
 			os.Exit(130) // Ctrl-C
 		}
 		fmt.Fprintln(os.Stderr, "Error:", err)
+		hintNoRoute(err, args)
 		os.Exit(1)
 	}
+}
+
+// hintNoRoute explains a connection failure when the target address is outside every local
+// network: such a device is on the same link, but unreachable without a secondary address
+// in its subnet (ADR 0010).
+func hintNoRoute(err error, args []string) {
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) && !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	for _, a := range args {
+		if h, ok := axis.ReachHint(a, "", nil); ok && h.Command != "" {
+			printReachHint(h)
+			return
+		}
+	}
+}
+
+// printReachHint prints the suggested secondary address as a copyable command.
+func printReachHint(h axis.NoRouteHint) {
+	fmt.Fprintf(os.Stderr, "Note: %s is in %s, but this computer has no address in that subnet.\n"+
+		"      To reach it temporarily:\n        %s\n", h.IP, h.Subnet, h.Command)
 }
 
 // ---------------------------------------------------------------- list
@@ -132,6 +157,18 @@ func cmdList(ctx context.Context, args []string) error {
 	if len(list) == 0 {
 		fmt.Fprintln(os.Stderr, "No devices found.")
 	}
+	seen := map[string]bool{}
+	for _, d := range list {
+		if d.Status() != axis.StatusNoRoute {
+			continue
+		}
+		h, ok := axis.ReachHint(d.IPv4(), d.Iface, nil)
+		if !ok || h.Command == "" || seen[h.Command] {
+			continue // one note per subnet
+		}
+		seen[h.Command] = true
+		printReachHint(h)
+	}
 	return nil
 }
 
@@ -144,8 +181,11 @@ func ipv6CLI(d *axis.Device) string {
 	return a
 }
 
-// routeCLI returns "remote", "local" or "" (unknown) for the Route column.
+// routeCLI returns "remote", "local", "no route" or "" (unknown) for the Route column.
 func routeCLI(d *axis.Device) string {
+	if d.Status() == axis.StatusNoRoute {
+		return "no route"
+	}
 	remote, known := false, false
 	if d.RemoteIPv4Known {
 		remote, known = remote || d.RemoteIPv4, true
@@ -263,12 +303,13 @@ func cmdInit(ctx context.Context, args []string) error {
 	user := fs.String("u", "root", "user name of the administrator")
 	freq := fs.Int("freq", 50, "power line frequency in Hz (50, 60; 0 = don't change)")
 	mount := fs.String("mount", "ceiling", "mounting position: ceiling, wall, desk, none")
+	ipv6 := fs.Bool("ipv6", true, "enable IPv6 on the camera")
 	fs.Parse(reorder(args))
 	ip, err := oneArg(fs)
 	if err != nil {
 		return err
 	}
-	setup, err := setupFlags(*freq, *mount)
+	setup, err := setupFlags(*freq, *mount, *ipv6)
 	if err != nil {
 		return err
 	}
@@ -299,8 +340,8 @@ func cmdInit(ctx context.Context, args []string) error {
 	return applySetup(ctx, axis.NewClient(ip, 80, *user, pw), setup)
 }
 
-// setupFlags checks -freq/-mount for commissioning.
-func setupFlags(freq int, mount string) (axis.InitialSetup, error) {
+// setupFlags checks -freq/-mount/-ipv6 for commissioning.
+func setupFlags(freq int, mount string, ipv6 bool) (axis.InitialSetup, error) {
 	m, err := axis.ParseMount(mount)
 	if err != nil {
 		return axis.InitialSetup{}, err
@@ -308,7 +349,7 @@ func setupFlags(freq int, mount string) (axis.InitialSetup, error) {
 	if freq != 0 && freq != 50 && freq != 60 {
 		return axis.InitialSetup{}, errors.New("-freq: 50, 60 or 0 (don't change)")
 	}
-	return axis.InitialSetup{PowerFrequency: freq, Mount: m}, nil
+	return axis.InitialSetup{PowerFrequency: freq, Mount: m, IPv6: &ipv6}, nil
 }
 
 // applySetup sets power line frequency and mounting position and reports what the device doesn't know.
@@ -322,6 +363,9 @@ func applySetup(ctx context.Context, c *axis.Client, s axis.InitialSetup) error 
 	}
 	if s.PowerFrequency != 0 && !slices.Contains(skipped, axis.SettingPowerFrequency) {
 		fmt.Printf("Power line frequency: %d Hz\n", s.PowerFrequency)
+	}
+	if s.IPv6 != nil && !slices.Contains(skipped, axis.SettingIPv6) {
+		fmt.Printf("IPv6: %s\n", map[bool]string{true: "enabled", false: "disabled"}[*s.IPv6])
 	}
 	if s.Mount != "" && !slices.Contains(skipped, axis.SettingMount) {
 		fmt.Printf("Mounting position: %s\n", axis.MountName(s.Mount))

@@ -15,3 +15,5 @@ decision supersedes it with a new ADR.
 | [0007](0007-packaging-release-flathub.md) | Packaging, fixed artifacts, Flatpak/Flathub and release metadata |
 | [0008](0008-language-branding-license.md) | English artifacts, unofficial-Axis branding and AGPL licensing |
 | [0009](0009-relicense-eupl-1.2.md) | Relicense to EUPL-1.2 from v0.6.0 |
+| [0010](0010-foreign-subnet-hint.md) | Cameras in a foreign subnet: status and copyable `ip addr add` hint, no automatic configuration |
+| [0011](0011-ipv6-first-vapix.md) | VAPIX over IPv6 first, IPv4 as automatic fallback |

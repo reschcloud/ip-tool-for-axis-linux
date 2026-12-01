@@ -38,6 +38,7 @@ type fakeCamera struct {
 	opticsSetupQueries []string
 	optics             []map[string]any // requests to opticscontrol.cgi
 	frames             int              // number of MJPEG frames before the stream ends
+	serial             string           // SerialNumber in basicdeviceinfo.cgi ("" = default)
 }
 
 func md5hex(s string) string { h := md5.Sum([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -90,8 +91,12 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	switch r.URL.Path {
 	case "/axis-cgi/basicdeviceinfo.cgi":
+		serial := f.serial
+		if serial == "" {
+			serial = "ACCC8E112233"
+		}
 		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"propertyList": map[string]string{
-			"ProdFullName": "AXIS M3045-V Network Camera", "SerialNumber": "ACCC8E112233", "Version": "11.11.73"}}})
+			"ProdFullName": "AXIS M3045-V Network Camera", "SerialNumber": serial, "Version": "11.11.73"}}})
 	case "/axis-cgi/pwdgrp.cgi":
 		if r.Method == http.MethodPost {
 			v, _ := url.ParseQuery(string(body))
@@ -146,12 +151,17 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				f.hostname = h
 			}
 			for k, v := range q {
-				if strings.HasPrefix(k, "ImageSource.") || strings.HasPrefix(k, "System.") {
+				switch {
+				case strings.HasPrefix(k, "ImageSource.") || strings.HasPrefix(k, "System."):
 					if _, ok := f.params[k]; !ok {
 						io.WriteString(w, "# Error: Error setting '"+k+"' to '"+v[0]+"'!")
 						return
 					}
 					f.params[k] = v[0]
+				case strings.HasPrefix(k, "Network."):
+					if _, ok := f.params[k]; ok { // e.g. Network.IPv6.Enable
+						f.params[k] = v[0]
+					}
 				}
 			}
 			io.WriteString(w, "OK")
@@ -168,9 +178,9 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, "root.PTZ.Support.S1.ContinuousFocus=false\n")
 			return
 		}
-		if q.Get("group") == "ImageSource" {
+		if g := q.Get("group"); g == "ImageSource" || strings.HasPrefix(g, "Network") {
 			for k, v := range f.params {
-				if strings.HasPrefix(k, "ImageSource.") {
+				if strings.HasPrefix(k, g+".") || k == g {
 					io.WriteString(w, "root."+k+"="+v+"\n")
 				}
 			}
@@ -250,14 +260,18 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func startFake(t *testing.T) (*fakeCamera, string, int) {
-	f := &fakeCamera{users: map[string]string{}, hostname: "cam1", params: map[string]string{
-		// like P3225-VE Mk II (firmware 9.80) in factory state
+// newFake creates a fake camera with the settings of a P3225-VE Mk II (9.80) in factory state.
+func newFake() *fakeCamera {
+	return &fakeCamera{users: map[string]string{}, hostname: "cam1", params: map[string]string{
 		"ImageSource.I0.CaptureFrequency":      "60Hz",
 		"ImageSource.I0.CameraTiltOrientation": "0",
 		"ImageSource.I0.Sensor.CaptureMode":    "1",
 		"System.CaptureFrequencySet":           "no",
 	}}
+}
+
+func startFake(t *testing.T) (*fakeCamera, string, int) {
+	f := newFake()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	host, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
@@ -574,5 +588,107 @@ func TestApplyInitialSetup(t *testing.T) {
 	}
 	if _, err := NewClient(host, port, "root", "wrong").ApplyInitialSetup(ctx, InitialSetup{Mount: MountDesk}); !errors.Is(err, ErrAuth) {
 		t.Errorf("wrong password = %v", err)
+	}
+}
+
+// IPv6 is switched with a parameter of the Network.IPv6 group; devices without it report
+// the setting as skipped.
+func TestApplyInitialSetupIPv6(t *testing.T) {
+	ctx := context.Background()
+	f, host, port := startFake(t)
+	f.users["root"] = "geheim123"
+	f.params["Network.IPv6.Enable"] = "no"
+	c := NewClient(host, port, "root", "geheim123")
+
+	yes, no := true, false
+	skipped, err := c.ApplyInitialSetup(ctx, InitialSetup{IPv6: &yes})
+	if err != nil || len(skipped) != 0 {
+		t.Fatalf("ApplyInitialSetup = %v, %v", skipped, err)
+	}
+	if got := f.params["Network.IPv6.Enable"]; got != "yes" {
+		t.Errorf("IPv6.Enable = %q, expected %q", got, "yes")
+	}
+	if _, err := c.ApplyInitialSetup(ctx, InitialSetup{IPv6: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.params["Network.IPv6.Enable"]; got != "no" {
+		t.Errorf("IPv6.Enable = %q, expected %q", got, "no")
+	}
+
+	// firmware without the parameter: nothing is written, the setting is reported
+	delete(f.params, "Network.IPv6.Enable")
+	skipped, err = c.ApplyInitialSetup(ctx, InitialSetup{IPv6: &yes})
+	if err != nil || len(skipped) != 1 || skipped[0] != SettingIPv6 {
+		t.Fatalf("without IPv6 parameter: %v, %v", skipped, err)
+	}
+	// nothing selected: no request at all
+	if s := (InitialSetup{}); !s.Empty() {
+		t.Error("empty setup not empty")
+	}
+	if s := (InitialSetup{IPv6: &yes}); s.Empty() {
+		t.Error("IPv6 setup reported as empty")
+	}
+}
+
+// ipv6EnableParam accepts the names of different firmware versions.
+func TestIPv6EnableParam(t *testing.T) {
+	cases := []struct {
+		params map[string]string
+		want   string
+	}{
+		{map[string]string{"Network.IPv6.Enable": "yes"}, "Network.IPv6.Enable"},
+		{map[string]string{"Network.IPv6.Enabled": "yes"}, "Network.IPv6.Enabled"},
+		{map[string]string{"Network.IPv6.Address": "fe80::1"}, ""},
+		{map[string]string{}, ""},
+	}
+	for _, c := range cases {
+		if got := ipv6EnableParam(c.params); got != c.want {
+			t.Errorf("%v: %q, expected %q", c.params, got, c.want)
+		}
+	}
+}
+
+// The network dialog can switch IPv6 on and off; devices without the parameter report it as
+// unavailable instead of failing.
+func TestNetworkIPv6(t *testing.T) {
+	ctx := context.Background()
+	f, host, port := startFake(t)
+	f.users["root"] = "geheim123"
+	f.params["Network.IPv6.Enable"] = "yes"
+	c := NewClient(host, port, "root", "geheim123")
+
+	cfg, err := c.GetNetwork(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IPv6 == nil || !*cfg.IPv6 {
+		t.Fatalf("IPv6 = %v, expected enabled", cfg.IPv6)
+	}
+	off := false
+	cfg.IPv6 = &off
+	if err := c.SetNetwork(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.params["Network.IPv6.Enable"]; got != "no" {
+		t.Errorf("IPv6.Enable = %q, expected %q", got, "no")
+	}
+	if err := c.setIPv6(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.params["Network.IPv6.Enable"]; got != "yes" {
+		t.Errorf("IPv6.Enable = %q, expected %q", got, "yes")
+	}
+
+	// firmware without the setting: unknown state, no error in the dialog
+	delete(f.params, "Network.IPv6.Enable")
+	cfg, err = c.GetNetwork(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IPv6 != nil {
+		t.Errorf("IPv6 = %v, expected unknown", *cfg.IPv6)
+	}
+	if err := c.setIPv6(ctx, true); !errors.Is(err, ErrNotSupported) {
+		t.Errorf("setIPv6 without parameter = %v", err)
 	}
 }

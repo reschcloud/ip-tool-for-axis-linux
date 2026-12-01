@@ -18,6 +18,7 @@ import (
 type InitialSetup struct {
 	PowerFrequency int    // power line frequency in Hz: 50 or 60
 	Mount          string // mounting position: MountCeiling, MountWall, MountDesk
+	IPv6           *bool  // nil = don't change; true = enable IPv6, false = disable it
 }
 
 // Mounting positions (values of ImageSource.I<n>.CameraTiltOrientation).
@@ -33,6 +34,7 @@ var tiltValue = map[string]string{MountCeiling: "-90", MountWall: "0", MountDesk
 const (
 	SettingPowerFrequency = "Power line frequency"
 	SettingMount          = "Mounting position"
+	SettingIPv6           = "IPv6"
 )
 
 // MountName returns the display name of a mounting position.
@@ -64,7 +66,9 @@ func ParseMount(s string) (string, error) {
 }
 
 // Empty: nothing to do.
-func (s InitialSetup) Empty() bool { return s.PowerFrequency == 0 && s.Mount == "" }
+func (s InitialSetup) Empty() bool {
+	return s.PowerFrequency == 0 && s.Mount == "" && s.IPv6 == nil
+}
 
 func (s InitialSetup) validate() error {
 	if s.PowerFrequency != 0 && s.PowerFrequency != 50 && s.PowerFrequency != 60 {
@@ -78,9 +82,31 @@ func (s InitialSetup) validate() error {
 
 var reImageSourceParam = regexp.MustCompile(`^ImageSource\.I\d+\.(CaptureFrequency|CameraTiltOrientation)$`)
 
+// IPv6 is switched with a parameter in the Network.IPv6 group; the exact name differs
+// between firmware versions (Enable, Enabled, …), so the group is searched.
+var reIPv6Enable = regexp.MustCompile(`^Network\.IPv6\.[A-Za-z0-9]*Enable[A-Za-z0-9]*$`)
+
+// ipv6EnableParam returns the parameter that enables/disables IPv6 ("" = not available).
+func ipv6EnableParam(p map[string]string) string {
+	if _, ok := p["Network.IPv6.Enable"]; ok {
+		return "Network.IPv6.Enable"
+	}
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if reIPv6Enable.MatchString(k) {
+			return k
+		}
+	}
+	return ""
+}
+
 // ApplyInitialSetup sets power line frequency and mounting position on all image sources
-// that have these settings (thermal cameras, for example, have no power line frequency).
-// skipped lists the settings the device doesn't know.
+// that have these settings (thermal cameras, for example, have no power line frequency) and
+// switches IPv6 on or off. skipped lists the settings the device doesn't know.
 func (c *Client) ApplyInitialSetup(ctx context.Context, s InitialSetup) (skipped []string, err error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -112,6 +138,17 @@ func (c *Client) ApplyInitialSetup(ctx context.Context, s InitialSetup) (skipped
 	if s.Mount != "" && !tilt {
 		skipped = append(skipped, SettingMount)
 	}
+	if s.IPv6 != nil {
+		np, err := c.params(ctx, "Network.IPv6")
+		if err != nil {
+			return nil, err
+		}
+		if key := ipv6EnableParam(np); key == "" {
+			skipped = append(skipped, SettingIPv6)
+		} else {
+			q.Set(key, yesNo(*s.IPv6))
+		}
+	}
 	if len(q) == 0 {
 		return skipped, nil
 	}
@@ -131,6 +168,10 @@ func (c *Client) ApplyInitialSetup(ctx context.Context, s InitialSetup) (skipped
 	}
 	_, data, err := c.do(ctx, http.MethodPost, "/axis-cgi/param.cgi", []byte(b.String()),
 		"application/x-www-form-urlencoded", true)
+	if s.IPv6 != nil && !*s.IPv6 {
+		// Disabling IPv6 can cut the connection before the answer arrives.
+		err = ignoreDisconnect(err)
+	}
 	if err != nil {
 		return skipped, err
 	}
@@ -148,6 +189,9 @@ func (s InitialSetup) String() string {
 	}
 	if s.Mount != "" {
 		parts = append(parts, "mounting position "+MountName(s.Mount))
+	}
+	if s.IPv6 != nil {
+		parts = append(parts, map[bool]string{true: "IPv6 enabled", false: "IPv6 disabled"}[*s.IPv6])
 	}
 	return strings.Join(parts, ", ")
 }

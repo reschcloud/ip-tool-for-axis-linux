@@ -26,6 +26,7 @@ Access:
   -init                   create the first administrator on devices in factory state
   -freq 50                also set the power line frequency (50, 60; 0 = don't change)
   -mount ceiling          also set the mounting position (ceiling, wall, desk, none)
+  -ipv6=true              also enable/disable IPv6 on the cameras
 Network (omit = unchanged):
   -dhcp                   IPv4 via DHCP
   -ip START/PREFIX        sequential static addresses, e.g. 10.0.0.20/24
@@ -52,6 +53,7 @@ func cmdBatch(ctx context.Context, args []string) error {
 	initPw := fs.Bool("init", false, "")
 	freq := fs.Int("freq", 50, "")
 	mount := fs.String("mount", "ceiling", "")
+	ipv6 := fs.Bool("ipv6", true, "")
 	dhcp := fs.Bool("dhcp", false, "")
 	ipRange := fs.String("ip", "", "")
 	gw := fs.String("gw", "", "")
@@ -71,7 +73,7 @@ func cmdBatch(ctx context.Context, args []string) error {
 	s := axis.BatchSettings{User: *user, InitPassword: *initPw, Order: *order,
 		HostnamePattern: *host, FirstNumber: *nr, TimeZone: *tz}
 	if *initPw {
-		setup, err := setupFlags(*freq, *mount)
+		setup, err := setupFlags(*freq, *mount, *ipv6)
 		if err != nil {
 			return err
 		}

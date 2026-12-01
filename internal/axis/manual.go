@@ -409,3 +409,33 @@ func validHostname(s string) bool {
 	}
 	return letter
 }
+
+// ManualSpecFor returns the manual entry a device belongs to ("" = not added manually).
+// The context menu uses it to remove a manually added camera from the list.
+func ManualSpecFor(manual []string, d *Device) string {
+	if d == nil {
+		return ""
+	}
+	for _, spec := range manual {
+		entries, err := ParseManual(spec)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			for i := range e.Devices {
+				if sameManualTarget(&e.Devices[i], d) {
+					return spec
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// sameManualTarget compares a manual entry's expanded device with a list entry.
+func sameManualTarget(entry, d *Device) bool {
+	if entry.IP != "" && (strings.EqualFold(entry.IP, d.IP) || entry.IP == d.ResolvedIPv4) {
+		return true
+	}
+	return entry.Hostname != "" && strings.EqualFold(entry.Hostname, d.Hostname)
+}

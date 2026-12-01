@@ -129,3 +129,6 @@ jobs:
         with:
           files: out/*
           generate_release_notes: true
+          # install/update instructions first, then the generated commit notes
+          body_path: packaging/release-notes.md
+          append_body: true

@@ -125,11 +125,23 @@ subcommands. Both use the same core types.
   GUI loads firmware/model via `refreshInfo()` once credentials are known.
 - **Commissioning** (`setup.go`, `ApplyInitialSetup`): power line frequency
   `ImageSource.I<n>.CaptureFrequency` (`50Hz`/`60Hz`) + `System.CaptureFrequencySet=yes`; mounting
-  position `ImageSource.I<n>.CameraTiltOrientation` (`-90` ceiling, `0` wall, `90` desk). Missing
-  parameters are skipped (`SettingPowerFrequency`/`SettingMount`). Defaults: 50 Hz/ceiling; the
-  GUI remembers the last choice, CLI `init`/`batch -init` use `-freq`/`-mount`.
+  position `ImageSource.I<n>.CameraTiltOrientation` (`-90` ceiling, `0` wall, `90` desk); IPv6 via
+  the `Network.IPv6` group (`Network.IPv6.Enable`, the name is matched loosely because firmware
+  versions differ). Missing parameters are skipped (`SettingPowerFrequency`/`SettingMount`/
+  `SettingIPv6`). Defaults: 50 Hz/ceiling/IPv6 on; the GUI remembers the last choice, CLI
+  `init`/`batch -init` use `-freq`/`-mount`/`-ipv6`.
+- **IPv6 on/off** is available in the commissioning dialog and in the network dialog
+  (`NetworkConfig.IPv6 *bool`, `ipv6Enabled`/`setIPv6` via the `Network.IPv6` group; nil =
+  firmware without the setting, the switch is then disabled).
+- **VAPIX address choice**: `Device.Client()` prefers IPv6 (`Device.Endpoints()`: IPv6 endpoint
+  first, link-local with zone, then IPv4, then the hostname). `Client.Prefer` stores the
+  candidates, `Client.dial` tries them in order (2 s per candidate), remembers the winner and
+  falls back when it stops answering; the HTTPS probe uses the same dialing. URLs keep the
+  device's own address, only the dial target changes.
 - **Live view**: MJPEG via `Client.Stream` (own multipart parser; fallback to snapshot polling on
-  `ErrNotSupported`). Fixed sidebar; capabilities loaded with the first snapshot so they are
+  `ErrNotSupported`). The action bar names the address family in use (`Client.RemoteHost()` →
+  "IPv4"/"IPv6", empty while a dual-stack device hasn't answered yet; tooltip has the address).
+  Fixed sidebar; capabilities loaded with the first snapshot so they are
   available when the dialog opens. Lens info from `ptz.cgi` (caps `PTZ.Support.S1.*`, only if
   `Properties.PTZ.PTZ=yes`) and `opticscontrol.cgi` (apiVersion `"1"`; admin only; error 2105 means
   "Allow anonymous viewers" is on).
@@ -164,6 +176,18 @@ the background; the table shows resolved IPv4/IPv6 and the outgoing interface, t
 used. DNS failures show "Hostname not resolved"; reachable non-VAPIX targets show "No VAPIX
 response". See ADR 0006.
 
+Manually added cameras can be removed with a right-click on the row (context menu,
+`manualSpecFor` maps the device back to the stored entry; the whole entry is removed, e.g. a
+range). The "Manual cameras" dialog keeps its remove buttons.
+
+Cameras in a foreign subnet are found (mDNS/SSDP are link-local multicast) but unreachable:
+`enrich` sets `Device.NoRouteIPv4` only for mDNS/SSDP results whose IPv4 is outside every local
+prefix, the status shows "Different subnet" and the Route column ⚠ instead of 🌐. `ReachHint`
+builds the copyable `sudo ip addr add <addr>/24 dev <iface>` command (GUI dialog with a copy
+button, CLI note in `list` and after connection errors). Never configure an address
+automatically – that needs `CAP_NET_ADMIN`, which neither a normal app nor a Flatpak has. See
+ADR 0010.
+
 ## Testing status
 
 - Automated: VAPIX flow against a fake camera (digest auth, locked info, NTP, snapshot, registry,
@@ -187,6 +211,8 @@ response". See ADR 0006.
   openSUSE dependency names differ → build from source.
 - `make packages` uses `nfpm` for RPM/DEB/Arch in `dist/`; `make flatpak` uses `flatpak-builder`.
   The AppStream screenshot URL and release notes are pinned to the release tag.
+  `packaging/release-notes.md` is the body of every GitHub release (install/update/uninstall
+  instructions, `body_path` + `append_body: true` in `release.yml`, generated commit notes follow).
 - Flathub preparation: lowercase app ID, vendored Go modules, offline build
   (`GOFLAGS=-mod=vendor`, `GOPROXY=off`), license in `/app/share/licenses/<app-id>/`, separate
   Flathub manifest in `packaging/flathub/`, screenshot 16:9. See [`FLATHUB.md`](FLATHUB.md) and
@@ -205,3 +231,5 @@ Read the ADRs before changing fundamental behavior:
 - [0007 – packaging, release and Flathub](docs/adr/0007-packaging-release-flathub.md)
 - [0008 – language, branding, license](docs/adr/0008-language-branding-license.md)
 - [0009 – relicensing to EUPL-1.2](docs/adr/0009-relicense-eupl-1.2.md)
+- [0010 – cameras in a foreign subnet](docs/adr/0010-foreign-subnet-hint.md)
+- [0011 – IPv6-first VAPIX](docs/adr/0011-ipv6-first-vapix.md)

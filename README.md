@@ -11,19 +11,21 @@ Not an official product of Axis Communications AB.
 | Feature | Implementation |
 |---|---|
 | Discover devices | Bonjour/mDNS via Avahi (D-Bus) + SSDP/UPnP |
-| Add camera manually | address, hostname, http(s) URL, CIDR or range; monitored like a discovered device |
+| Add camera manually | address, hostname, http(s) URL, CIDR or range; monitored like a discovered device, removed again with a right-click |
 | Device behind a router | 🌐 in the "Route" column when the address is outside the directly attached networks |
 | Continuous monitoring | ping every 2 s (IPv4 first, IPv6 fallback), query every 10 s; offline after 10 s without a reply (25 s if it never answers pings) |
 | Model, serial number, firmware | `basicdeviceinfo.cgi` (without login, with login for locked devices) |
 | IPv6 address and interface | Avahi + kernel neighbor table; link-local preferred, EUI-64 from the MAC |
+| VAPIX over IPv6 | IPv6 first, IPv4 as fallback (whichever answers); HTTPS detection uses the same path |
+| Camera in a foreign subnet | detected from mDNS/SSDP, marked as "Different subnet", copyable `ip addr add` hint |
 | Open web interface via IPv6 | link-local addresses via a local forwarding (browsers can't open `fe80::…%iface` URLs) |
 | Detect factory state / initial password | `systemready.cgi`, `pwdgrp.cgi` |
 | Change an existing password | `pwdgrp.cgi` after login; all actions show a lock and open the login first |
-| Commissioning: power line frequency, mounting position | `param.cgi` (50/60 Hz; ceiling/wall/desk) |
-| IPv4 (DHCP/static), hostname, DNS | `network_settings.cgi`, fallback `param.cgi` |
+| Commissioning: power line frequency, mounting position, IPv6 | `param.cgi` (50/60 Hz; ceiling/wall/desk; IPv6 on by default) |
+| IPv4 (DHCP/static), IPv6 on/off, hostname, DNS | `network_settings.cgi`, fallback `param.cgi` |
 | Time zone + time | `time.cgi`, fallback `date.cgi` |
 | NTP servers | `ntp.cgi`, fallback `param.cgi` |
-| Live view | `mjpg/video.cgi` (MJPEG stream, fallback `jpg/image.cgi` 1 image/s) |
+| Live view | `mjpg/video.cgi` (MJPEG stream, fallback `jpg/image.cgi` 1 image/s); shows whether the stream runs over IPv4 or IPv6 |
 | PTZ: pan/tilt, zoom, focus, presets, click to center | `com/ptz.cgi` |
 | Motorized lens: zoom, focus, autofocus, lens calibration | `opticscontrol.cgi` (Optics Control API) |
 | Several devices at once | password, sequential IPs, hostname pattern, time/NTP; CSV plan; log |

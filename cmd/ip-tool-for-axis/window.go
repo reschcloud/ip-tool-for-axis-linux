@@ -15,6 +15,7 @@ import (
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -50,7 +51,11 @@ var columns = []column{
 }
 
 // remoteText marks devices outside the directly attached networks (traffic via router).
+// A device in a foreign subnet on the same link is not routed at all – it is unreachable.
 func remoteText(d *axis.Device) string {
+	if d.Status() == axis.StatusNoRoute {
+		return "⚠"
+	}
 	if (d.RemoteIPv4Known && d.RemoteIPv4) || (d.RemoteIPv6Known && d.RemoteIPv6) {
 		return "🌐"
 	}
@@ -58,8 +63,11 @@ func remoteText(d *axis.Device) string {
 }
 
 // localOrRouter describes a single address's route.
-func localOrRouter(remote bool) string {
-	if remote {
+func localOrRouter(remote, noRoute bool) string {
+	switch {
+	case noRoute:
+		return "not reachable – different subnet"
+	case remote:
 		return "via router"
 	}
 	return "local network"
@@ -214,6 +222,9 @@ func (w *window) build() {
 	cv.SetModel(w.selection)
 	cv.ConnectActivate(func(pos uint) {
 		w.selection.SelectItem(pos, true)
+		if w.subnetGuard() {
+			return
+		}
 		w.onNetwork()
 	})
 
@@ -284,6 +295,11 @@ func (w *window) build() {
 		key := b.key
 		cb := b.cb
 		button.ConnectClicked(func() {
+			// A device in a foreign subnet cannot be configured: show the hint instead of
+			// letting every action run into a connection timeout.
+			if key != "batch" && w.subnetGuard() {
+				return
+			}
 			// Without a login, most actions first open the login dialog. The lock
 			// icon shows that; the buttons stay clickable. The website and live view
 			// work without a login too (anonymous viewers, web UI login).
@@ -374,6 +390,18 @@ func (w *window) makeColumn(idx int, c column) *gtk.ColumnViewColumn {
 		l := gtk.NewLabel("")
 		l.SetXAlign(0)
 		l.SetEllipsize(pango.EllipsizeEnd)
+		// right-click on a cell: context menu for manually added cameras
+		rowMenu := func(anchor gtk.Widgetter, add func(gtk.EventControllerer)) {
+			g := gtk.NewGestureClick()
+			g.SetButton(3)
+			g.ConnectPressed(func(_ int, x, y float64) {
+				if key := w.keyOfLabel(idx, l); key != "" {
+					w.onRowMenu(key, anchor, x, y)
+				}
+			})
+			add(g)
+		}
+		rowMenu(l, l.AddController)
 		if idx == ipColumn {
 			// double-click on the IP opens the web interface (instead of the network dialog)
 			l.SetTooltipText("Double-click opens the web interface")
@@ -418,6 +446,7 @@ func (w *window) makeColumn(idx int, c column) *gtk.ColumnViewColumn {
 		box := gtk.NewBox(gtk.OrientationHorizontal, 6)
 		box.Append(sp)
 		box.Append(l)
+		rowMenu(box, box.AddController)
 		w.statusParts[coreglib.InternObject(box).Native()] = statusPart{l, sp}
 		obj.Cast().(listCell).SetChild(box)
 	})
@@ -567,13 +596,17 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 	}
 	if idx == routeColumn {
 		l.RemoveCSSClass("dim-label")
+		l.RemoveCSSClass("warning")
 		l.SetTooltipText("")
+		if d.Status() == axis.StatusNoRoute {
+			l.AddCSSClass("warning")
+		}
 		var parts []string
 		if d.RemoteIPv4Known {
-			parts = append(parts, "IPv4: "+localOrRouter(d.RemoteIPv4))
+			parts = append(parts, "IPv4: "+localOrRouter(d.RemoteIPv4, d.Status() == axis.StatusNoRoute))
 		}
 		if d.RemoteIPv6Known {
-			parts = append(parts, "IPv6: "+localOrRouter(d.RemoteIPv6))
+			parts = append(parts, "IPv6: "+localOrRouter(d.RemoteIPv6, false))
 		}
 		if len(parts) > 0 {
 			l.SetTooltipText("Route – " + strings.Join(parts, ", "))
@@ -622,6 +655,12 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 		} else {
 			l.SetText("Querying …")
 		}
+	case d.Status() == axis.StatusNoRoute:
+		l.AddCSSClass("warning")
+		l.SetText("⚠ " + axis.StatusNoRoute)
+		l.SetTooltipText("The camera is on this network, but its address is in a subnet this " +
+			"computer has no address in.\nClick for a command that makes it reachable.")
+		l.SetCursorFromName("pointer")
 	case !d.Online:
 		l.AddCSSClass("dim-label")
 	case d.Status() == axis.StatusUnresolved:
@@ -669,6 +708,11 @@ func (w *window) onStatusClicked(l *gtk.Label) {
 		d := w.reg.Get(key)
 		switch {
 		case d == nil || !d.Online:
+			if d != nil && d.Status() == axis.StatusNoRoute {
+				w.subnetHelp(d)
+			}
+		case d.Status() == axis.StatusNoRoute:
+			w.subnetHelp(d)
 		case d.AuthFailed || d.Status() == axis.StatusNotLoggedIn:
 			w.unlock(d)
 		case d.NeedsSetup != nil && *d.NeedsSetup:
@@ -697,6 +741,12 @@ func (w *window) unlock(d *axis.Device) { w.unlockThen(d, nil) }
 func (w *window) unlockThen(d *axis.Device, after func()) {
 	key := d.Key()
 	w.selectKey(key)
+	if d.CanCreateUser() {
+		// Factory state: there is no user to log in as – create one instead. Never call
+		// withLogin here: it would come back to passwordAction (endless recursion).
+		w.passwordAction(d)
+		return
+	}
 	withLogin(w, d, "Log in", func(ctx context.Context, c *axis.Client) (axis.Device, error) {
 		return loginInfo(ctx, c)
 	}, func(info axis.Device) {
@@ -708,6 +758,16 @@ func (w *window) unlockThen(d *axis.Device, after func()) {
 			after()
 		}
 	})
+}
+
+// subnetGuard shows the foreign-subnet hint instead of an action that cannot work.
+// It reports true if the hint was shown.
+func (w *window) subnetGuard() bool {
+	if d := w.selected(); d != nil && d.Status() == axis.StatusNoRoute {
+		w.subnetHelp(d)
+		return true
+	}
+	return false
 }
 
 func (w *window) matches(obj *coreglib.Object) bool {
@@ -811,7 +871,7 @@ func (w *window) updateActions() {
 			case len(sel) == 1 && sel[0].Unlocked:
 				w.contents[k].SetLabel("Change password")
 				b.SetTooltipText("Change the password of a user")
-			case len(sel) == 1 && !needsInitialUser(sel[0]):
+			case len(sel) == 1 && !sel[0].CanCreateUser():
 				w.contents[k].SetLabel("Change password")
 				b.SetTooltipText("Log in first – then the password can be changed")
 			default:
@@ -903,7 +963,8 @@ func (w *window) onAddManual() {
 		"192.168.0.10-20) or wildcards (192.168.0.*). Separate several entries with comma, " +
 		"semicolon and/or spaces. Ping, offline detection and the VAPIX queries run exactly " +
 		"like for discovered devices. For a link-local IPv6 address append the interface, " +
-		"e.g. fe80::1234%eth0."))
+		"e.g. fe80::1234%eth0. Right-click a manually added camera in the list to stop " +
+		"monitoring it."))
 	dlg.add(boxedList(entry))
 
 	lb := gtk.NewListBox()
@@ -990,6 +1051,53 @@ func (w *window) addParsed(entries []axis.ManualEntry) (int, error) {
 		w.toast("Entries not saved: " + err.Error())
 	}
 	return cameras, nil
+}
+
+// onRowMenu shows the context menu of a device row. Manually added cameras can be removed
+// from the list; discovered devices come back with the next discovery run anyway.
+func (w *window) onRowMenu(key string, anchor gtk.Widgetter, x, y float64) {
+	d := w.reg.Get(key)
+	if d == nil {
+		return
+	}
+	spec := axis.ManualSpecFor(w.manual, d)
+	if spec == "" {
+		return
+	}
+	w.selectKey(key)
+
+	box := gtk.NewBox(gtk.OrientationVertical, 0)
+	if spec != d.IP {
+		// the entry may be a range/wildcard: name it, the whole entry is removed
+		h := gtk.NewLabel("Manual entry " + spec)
+		h.AddCSSClass("dim-label")
+		h.SetXAlign(0)
+		for _, f := range []func(int){h.SetMarginStart, h.SetMarginEnd} {
+			f(12)
+		}
+		h.SetMarginTop(8)
+		box.Append(h)
+	}
+	item := gtk.NewButtonWithLabel("Remove from list")
+	item.AddCSSClass("flat")
+	item.SetHAlign(gtk.AlignFill)
+	item.SetTooltipText("Stop monitoring " + spec)
+	if l, ok := item.Child().(*gtk.Label); ok {
+		l.SetXAlign(0)
+	}
+	pop := gtk.NewPopover()
+	pop.AddCSSClass("menu")
+	pop.SetHasArrow(false)
+	item.ConnectClicked(func() {
+		pop.Popdown()
+		w.removeManual(spec)
+	})
+	box.Append(item)
+	pop.SetChild(box)
+	pop.SetParent(anchor)
+	rect := gdk.NewRectangle(int(x), int(y), 1, 1)
+	pop.SetPointingTo(&rect)
+	pop.Popup()
 }
 
 // removeManual stops monitoring an entry and updates the stored list. The device list

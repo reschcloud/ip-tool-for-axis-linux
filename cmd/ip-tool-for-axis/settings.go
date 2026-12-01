@@ -14,9 +14,10 @@ type settings struct {
 	HTTPSOnly bool `json:"httpsOnly"`
 	// don't compare the firmware with axis.com in the background
 	NoFirmwareCheck bool `json:"noFirmwareCheck,omitempty"`
-	// commissioning; nil = default (50 Hz, ceiling), 0 or "" = don't change
+	// commissioning; nil = default (50 Hz, ceiling, IPv6 on), 0 or "" = don't change
 	PowerFrequency *int    `json:"powerFrequency,omitempty"`
 	Mount          *string `json:"mount,omitempty"`
+	IPv6           *bool   `json:"ipv6,omitempty"`
 	// manually added cameras (IPv4 or IPv6), monitored like discovered devices
 	Manual []string `json:"manualCameras,omitempty"`
 }

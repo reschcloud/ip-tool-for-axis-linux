@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,16 +81,26 @@ func tlsConfig() *tls.Config {
 
 // ProbeHTTPS checks via TLS handshake whether host speaks HTTPS. The result is cached briefly.
 func ProbeHTTPS(ctx context.Context, host string) bool {
+	d := &net.Dialer{Timeout: 3 * time.Second}
+	return probeHTTPS(ctx, host, func(ctx context.Context, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp", addr)
+	})
+}
+
+// probeHTTPS performs the TLS probe with a dial function (the client uses its IPv6-first
+// dialing) and caches the result per address.
+func probeHTTPS(ctx context.Context, host string, dial func(context.Context, string) (net.Conn, error)) bool {
 	schemeMu.Lock()
 	e, ok := schemeCache[host]
 	schemeMu.Unlock()
 	if ok && time.Since(e.at) < schemeTTL {
 		return e.https
 	}
-	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: tlsConfig()}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(httpsPort)))
+	conn, err := dial(ctx, net.JoinHostPort(host, strconv.Itoa(httpsPort)))
 	if err == nil {
-		conn.Close()
+		tc := tls.Client(conn, tlsConfig())
+		err = tc.HandshakeContext(ctx)
+		tc.Close()
 	} else if ctx.Err() != nil {
 		return false // cancelled – don't remember anything
 	}
@@ -108,14 +119,21 @@ type Client struct {
 	port       int // HTTP port
 	user, pass string
 	hc         *http.Client
+	dialer     *net.Dialer
 
-	scheme    string // "" = detect, "http"/"https" = fixed by a manual URL
-	httpsPort int    // HTTPS port from a manual URL (0 = default)
-	mu        sync.Mutex
-	base      string // determined on the first call
-	secure    bool
-	chal      *challenge
+	scheme     string   // "" = detect, "http"/"https" = fixed by a manual URL
+	httpsPort  int      // HTTPS port from a manual URL (0 = default)
+	candidates []string // addresses to try, in order of preference (IPv6 first)
+	picked     string   // candidate that answered last
+	mu         sync.Mutex
+	base       string // determined on the first call
+	secure     bool
+	chal       *challenge
 }
+
+// candidateTimeout: how long a preferred address (IPv6) may take before the next one is
+// tried. TCP connect on a local network is a matter of milliseconds.
+const candidateTimeout = 2 * time.Second
 
 // NewClient creates a client. port is the HTTP port (0 = 80).
 // user may be empty (open endpoints only).
@@ -123,33 +141,104 @@ func NewClient(host string, port int, user, pass string) *Client {
 	if port == 0 {
 		port = 80
 	}
-	tr := &http.Transport{
-		Proxy:           nil, // cameras are local, never via a proxy
-		TLSClientConfig: tlsConfig(),
-	}
-	// Link-local IPv6 addresses need the zone for dialing, but URLs can't carry it
-	// ("http://[fe80::1%eth0]/" is invalid). Dial the zoned address instead and put
-	// the zone-less address into the URL.
-	if a, err := netip.ParseAddr(host); err == nil && a.Zone() != "" {
-		plain := a.WithZone("").String()
-		dialHost := host
-		dialer := &net.Dialer{Timeout: 8 * time.Second}
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// Only the camera itself, not a redirect target on another host.
-			if h, p, err := net.SplitHostPort(addr); err == nil && h == plain {
-				addr = net.JoinHostPort(dialHost, p)
-			}
-			return dialer.DialContext(ctx, network, addr)
-		}
-	}
-	return &Client{
+	c := &Client{
 		host: host, port: port,
 		user: user, pass: pass,
-		hc: &http.Client{
-			Timeout:   8 * time.Second,
-			Transport: tr,
+		dialer: &net.Dialer{Timeout: 8 * time.Second},
+	}
+	// Link-local IPv6 addresses need the zone for dialing, but URLs can't carry it
+	// ("http://[fe80::1%eth0]/" is invalid): dial the zoned address instead.
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() != "" {
+		c.candidates = []string{host}
+	}
+	c.hc = &http.Client{
+		Timeout: 8 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           nil, // cameras are local, never via a proxy
+			TLSClientConfig: tlsConfig(),
+			DialContext:     c.dial,
 		},
 	}
+	return c
+}
+
+// Prefer sets the addresses to try for this device, in order of preference (IPv6 first).
+// host stays the identity used in URLs; the address that answered last is tried first.
+func (c *Client) Prefer(hosts ...string) {
+	if len(hosts) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.candidates = nil
+	seen := map[string]bool{}
+	for _, h := range hosts {
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		c.candidates = append(c.candidates, h)
+	}
+}
+
+// dialTargets returns the addresses to dial, the one that worked last first. nil means
+// "dial the address from the URL as it is" (hostname or a single address).
+func (c *Client) dialTargets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.candidates) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.candidates))
+	if c.picked != "" {
+		out = append(out, c.picked)
+	}
+	for _, h := range c.candidates {
+		if h != c.picked {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// dial connects to the device itself – not to a redirect target – and tries the preferred
+// address first: IPv6 when the device has one, otherwise IPv4. A candidate that doesn't
+// answer within candidateTimeout is skipped, so a broken IPv6 setup doesn't stall VAPIX.
+func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	targets := c.dialTargets()
+	if len(targets) == 0 {
+		return c.dialer.DialContext(ctx, network, addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if host != c.urlHost() && !slices.Contains(targets, host) {
+		// Redirect to another host (e.g. a login page): dial it unchanged.
+		return c.dialer.DialContext(ctx, network, addr)
+	}
+	var lastErr error
+	for i, cand := range targets {
+		attempt, cancel := ctx, context.CancelFunc(nil)
+		if i < len(targets)-1 {
+			attempt, cancel = context.WithTimeout(ctx, candidateTimeout)
+		}
+		conn, err := c.dialer.DialContext(attempt, network, net.JoinHostPort(cand, port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			c.mu.Lock()
+			c.picked = cand
+			c.mu.Unlock()
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err() // the caller's deadline, not the candidate's
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 // urlHost is the host without an IPv6 zone: URLs can't contain it.
@@ -158,6 +247,28 @@ func (c *Client) urlHost() string {
 		return a.WithZone("").String()
 	}
 	return c.host
+}
+
+// RemoteHost returns the address that answered last – the IPv6 address when the device is
+// reached via IPv6. Empty while a device with several addresses has not answered yet, so
+// callers don't claim a family that isn't confirmed.
+func (c *Client) RemoteHost() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.picked != "" {
+		return c.picked
+	}
+	if len(c.candidates) > 1 {
+		return ""
+	}
+	return c.host
+}
+
+// probeHTTPS reports whether the device speaks HTTPS, using the IPv6-first dialing.
+func (c *Client) probeHTTPS(ctx context.Context) bool {
+	return probeHTTPS(ctx, c.urlHost(), func(ctx context.Context, addr string) (net.Conn, error) {
+		return c.dial(ctx, "tcp", addr)
+	})
 }
 
 // baseURL chooses the protocol on the first call. A manual URL's scheme and HTTPS
@@ -185,7 +296,7 @@ func (c *Client) baseURL(ctx context.Context) (string, error) {
 		}
 		base = "http://" + net.JoinHostPort(host, strconv.Itoa(c.port))
 	default:
-		secure = ProbeHTTPS(ctx, c.host)
+		secure = c.probeHTTPS(ctx)
 		switch {
 		case secure:
 			base = "https://" + net.JoinHostPort(host, strconv.Itoa(httpsPort))
@@ -531,7 +642,8 @@ type NetworkConfig struct {
 	DNSFromDHCP      bool
 	DNS              []string
 	DeviceName       string
-	Legacy           bool // device only knows param.cgi
+	IPv6             *bool // IPv6 enabled; nil = firmware doesn't offer the setting
+	Legacy           bool  // device only knows param.cgi
 }
 
 // Validate checks the input and normalizes it.
@@ -665,6 +777,7 @@ func (c *Client) GetNetwork(ctx context.Context) (NetworkConfig, error) {
 	if len(cfg.DNS) == 0 {
 		cfg.DNS = r.NameServers
 	}
+	cfg.IPv6 = c.ipv6Enabled(ctx)
 	return cfg, nil
 }
 
@@ -686,6 +799,12 @@ func (c *Client) SetNetwork(ctx context.Context, cfg NetworkConfig) error {
 	}
 	if err := c.jsonCall(ctx, "network_settings.cgi", "setResolverConfiguration", res, true, nil); err != nil {
 		return err
+	}
+	// Before the IPv4 address: the connection may not survive the change.
+	if cfg.IPv6 != nil {
+		if err := c.setIPv6(ctx, *cfg.IPv6); err != nil {
+			return err
+		}
 	}
 	p := map[string]any{"deviceName": cfg.DeviceName, "configurationMode": "dhcp"}
 	if !cfg.DHCP {
@@ -751,6 +870,45 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// ipv6Enabled reads the IPv6 switch from the Network.IPv6 group (nil = not available).
+func (c *Client) ipv6Enabled(ctx context.Context) *bool {
+	p, err := c.params(ctx, "Network.IPv6")
+	if err != nil {
+		return nil
+	}
+	key := ipv6EnableParam(p)
+	if key == "" {
+		return nil
+	}
+	on := strings.EqualFold(p[key], "yes") || strings.EqualFold(p[key], "true") || p[key] == "1"
+	return &on
+}
+
+// setIPv6 switches IPv6 on or off. The parameter name differs between firmware versions
+// (see ipv6EnableParam); devices without it report ErrNotSupported.
+func (c *Client) setIPv6(ctx context.Context, on bool) error {
+	p, err := c.params(ctx, "Network.IPv6")
+	if err != nil {
+		return err
+	}
+	key := ipv6EnableParam(p)
+	if key == "" {
+		return fmt.Errorf("%w: this firmware cannot switch IPv6", ErrNotSupported)
+	}
+	q := url.Values{"action": {"update"}, key: {yesNo(on)}}
+	_, data, err := c.do(ctx, http.MethodGet, "/axis-cgi/param.cgi?"+q.Encode(), nil, "", true)
+	if !on {
+		err = ignoreDisconnect(err) // disabling IPv6 can cut the connection
+	}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(strings.ToLower(string(data)), "error") {
+		return errors.New(strings.TrimSpace(string(data)))
+	}
+	return nil
+}
+
 func (c *Client) getNetworkLegacy(ctx context.Context) (NetworkConfig, error) {
 	_, data, err := c.do(ctx, http.MethodGet, "/axis-cgi/param.cgi?action=list&group=Network", nil, "", true)
 	if err != nil {
@@ -775,6 +933,7 @@ func (c *Client) getNetworkLegacy(ctx context.Context) (NetworkConfig, error) {
 			cfg.DNS = append(cfg.DNS, p[k])
 		}
 	}
+	cfg.IPv6 = c.ipv6Enabled(ctx)
 	return cfg, nil
 }
 
@@ -785,6 +944,11 @@ func (c *Client) setNetworkLegacy(ctx context.Context, cfg NetworkConfig) error 
 	}
 	if !c.hostnameApplied(ctx, cfg) {
 		return fmt.Errorf("device did not apply the hostname %q", cfg.Hostname)
+	}
+	if cfg.IPv6 != nil {
+		if err := c.setIPv6(ctx, *cfg.IPv6); err != nil {
+			return err
+		}
 	}
 	q := url.Values{
 		"action":                          {"update"},

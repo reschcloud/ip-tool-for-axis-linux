@@ -24,42 +24,44 @@ const (
 
 // Device describes a discovered Axis device. Empty fields mean "unknown".
 type Device struct {
-	Serial          string // serial number = MAC without separators, upper case
-	IP              string // address or resolved/entered hostname
-	Port            int
-	Scheme          string   // manual URL: "http" or "https" ("" = detect)
-	HTTPSPort       int      // HTTPS port from a manual URL (0 = 443)
-	ResolvedIPv4    string   // IPv4 address behind a hostname (IP stays the hostname)
-	IPv6            []string // all known IPv6 addresses (without zone); display: PreferredIPv6
-	IPv6Other       []string // updates only: IPv6 addresses from mDNS/DNS/manual
-	IPv6Neighbor    []string // updates only: last complete neighbor-table list
-	Iface           string   // network interface the device was discovered on
-	Name            string
-	Hostname        string // from mDNS (without ".local") or – if HostnameSet – read/set on the device
-	HostnameSet     bool   // hostname comes from the device configuration (takes precedence over mDNS)
-	Model           string
-	Firmware        string
-	NeedsSetup      *bool // nil = unknown
-	Locked          *bool // device info readable only when logged in; nil = unknown
-	Unlocked        bool  // valid credentials known (until AuthFailed)
-	AuthFailed      bool  // the credentials used last were rejected (until Unlocked)
-	Enriched        bool  // state/protocol query has finished (even if unsuccessful)
-	HTTPS           *bool // device speaks HTTPS; nil = unknown
-	Online          bool
-	Gone            bool          // updates only: device has signed off (mDNS) → offline
-	LastSeen        time.Time     // last reply from the device (ping, HTTP, mDNS, SSDP)
-	Ping            time.Duration // round-trip time of the last ping, < 0 = no reply
-	PingAt          time.Time     // time of the last ping (zero = never)
-	Pingable        bool          // has replied to a ping at least once
-	PingAddr        string        // address used for the last ping (all tried addresses without reply)
-	IPv6Full        bool          // updates only: IPv6 is the complete current list
-	Source          string        // "mDNS", "SSDP", "VAPIX"
-	ResolveFailed   bool          // hostname could not be resolved
-	ResolveKnown    bool          // ResolveFailed was determined
-	RemoteIPv4      bool          // IPv4 address is outside the directly attached networks
-	RemoteIPv4Known bool          // RemoteIPv4 was determined
-	RemoteIPv6      bool          // preferred IPv6 address is outside the directly attached networks
-	RemoteIPv6Known bool          // RemoteIPv6 was determined
+	Serial           string // serial number = MAC without separators, upper case
+	IP               string // address or resolved/entered hostname
+	Port             int
+	Scheme           string   // manual URL: "http" or "https" ("" = detect)
+	HTTPSPort        int      // HTTPS port from a manual URL (0 = 443)
+	ResolvedIPv4     string   // IPv4 address behind a hostname (IP stays the hostname)
+	IPv6             []string // all known IPv6 addresses (without zone); display: PreferredIPv6
+	IPv6Other        []string // updates only: IPv6 addresses from mDNS/DNS/manual
+	IPv6Neighbor     []string // updates only: last complete neighbor-table list
+	Iface            string   // network interface the device was discovered on
+	Name             string
+	Hostname         string // from mDNS (without ".local") or – if HostnameSet – read/set on the device
+	HostnameSet      bool   // hostname comes from the device configuration (takes precedence over mDNS)
+	Model            string
+	Firmware         string
+	NeedsSetup       *bool // nil = unknown
+	Locked           *bool // device info readable only when logged in; nil = unknown
+	Unlocked         bool  // valid credentials known (until AuthFailed)
+	AuthFailed       bool  // the credentials used last were rejected (until Unlocked)
+	Enriched         bool  // state/protocol query has finished (even if unsuccessful)
+	HTTPS            *bool // device speaks HTTPS; nil = unknown
+	Online           bool
+	Gone             bool          // updates only: device has signed off (mDNS) → offline
+	LastSeen         time.Time     // last reply from the device (ping, HTTP, mDNS, SSDP)
+	Ping             time.Duration // round-trip time of the last ping, < 0 = no reply
+	PingAt           time.Time     // time of the last ping (zero = never)
+	Pingable         bool          // has replied to a ping at least once
+	PingAddr         string        // address used for the last ping (all tried addresses without reply)
+	IPv6Full         bool          // updates only: IPv6 is the complete current list
+	Source           string        // "mDNS", "SSDP", "VAPIX"
+	ResolveFailed    bool          // hostname could not be resolved
+	ResolveKnown     bool          // ResolveFailed was determined
+	RemoteIPv4       bool          // IPv4 address is outside the directly attached networks
+	RemoteIPv4Known  bool          // RemoteIPv4 was determined
+	RemoteIPv6       bool          // preferred IPv6 address is outside the directly attached networks
+	RemoteIPv6Known  bool          // RemoteIPv6 was determined
+	NoRouteIPv4      bool          // IPv4 is outside every local network and the device did not answer
+	NoRouteIPv4Known bool          // NoRouteIPv4 was determined
 }
 
 // MaxAge: without any sign of life a device is considered offline after this time
@@ -137,6 +139,7 @@ func (d *Device) Merge(u Device) {
 			d.ResolvedIPv4, d.Iface, d.PingAddr = "", "", ""
 			d.RemoteIPv4, d.RemoteIPv4Known = false, false
 			d.RemoteIPv6, d.RemoteIPv6Known = false, false
+			d.NoRouteIPv4, d.NoRouteIPv4Known = false, false
 			d.ResolveFailed, d.ResolveKnown = false, false
 			d.IPv6 = nil
 			d.IPv6Other, d.IPv6Neighbor = nil, nil
@@ -213,6 +216,9 @@ func (d *Device) Merge(u Device) {
 	if u.RemoteIPv6Known {
 		d.RemoteIPv6, d.RemoteIPv6Known = u.RemoteIPv6, true
 	}
+	if u.NoRouteIPv4Known {
+		d.NoRouteIPv4, d.NoRouteIPv4Known = u.NoRouteIPv4, true
+	}
 	switch {
 	case u.Unlocked:
 		d.Unlocked, d.AuthFailed = true, false
@@ -269,11 +275,16 @@ const (
 	StatusNotLoggedIn = "Not logged in"
 	StatusUnresolved  = "Hostname not resolved"
 	StatusNoVAPIX     = "No VAPIX response"
+	StatusNoRoute     = "Different subnet"
 )
 
 // Status returns a short, human-readable state.
 func (d Device) Status() string {
 	switch {
+	case d.NoRouteIPv4 && !d.Pingable:
+		// Discovered via multicast, but unreachable: the address is not in any local
+		// network. A ping would prove otherwise (stale classification).
+		return StatusNoRoute
 	case !d.Online:
 		return StatusOffline
 	case d.ResolveKnown && d.ResolveFailed:
@@ -338,11 +349,37 @@ func (d Device) securePort() int {
 	return httpsPort
 }
 
-// Client creates a VAPIX client for the device, honoring a manual URL's scheme and port.
+// Client returns a VAPIX client for the device. It tries the device's IPv6 address first
+// and falls back to IPv4 when IPv6 doesn't answer.
 func (d Device) Client(user, pass string) *Client {
 	c := NewClient(d.IP, d.Port, user, pass)
 	c.scheme, c.httpsPort = d.Scheme, d.HTTPSPort
+	c.Prefer(d.Endpoints()...)
 	return c
+}
+
+// Endpoints lists the addresses to try for VAPIX, in order of preference: the IPv6 address
+// first (link-local with its zone), then IPv4. Empty when the device has no IPv6 address or
+// is IPv6-only – then the dialer resolves the host by itself.
+func (d Device) Endpoints() []string {
+	if d.IP == "" {
+		return nil
+	}
+	if a, err := netip.ParseAddr(d.IP); err == nil && a.Unmap().Is6() {
+		return nil // the device is reached via IPv6 anyway
+	}
+	v6 := d.IPv6Endpoint()
+	if v6 == "" {
+		return nil
+	}
+	out := []string{v6}
+	if v4 := d.IPv4(); v4 != "" {
+		out = append(out, v4)
+	}
+	if !slices.Contains(out, d.IP) {
+		out = append(out, d.IP) // hostname: last chance with a fresh DNS lookup
+	}
+	return out
 }
 
 // urlHost encloses IPv6 addresses in brackets for use in a URL.
@@ -391,6 +428,22 @@ func (d Device) WebTargetIPv6() (scheme, host string, port int) {
 
 // IsLocked: the device requires a login we don't know yet.
 func (d Device) IsLocked() bool { return d.Locked != nil && *d.Locked && !d.Unlocked }
+
+// CanCreateUser reports whether the first administrator can be created: the device is in
+// factory state or its state is unknown. A configured device (also a locked one) needs a
+// login instead; the API cannot change an existing password.
+//
+// An explicit answer of the device wins: in factory state the first user can be created even
+// when the device info is locked (AXIS OS 11/12, and a P3225-VE Mk II with 9.80 does the same).
+func (d Device) CanCreateUser() bool {
+	if d.NeedsSetup != nil {
+		return *d.NeedsSetup
+	}
+	if d.IsLocked() || d.Unlocked || d.AuthFailed {
+		return false
+	}
+	return true
+}
 
 // IsLinkLocal: address from 169.254.0.0/16.
 func IsLinkLocal(ip string) bool { return strings.HasPrefix(ip, "169.254.") }

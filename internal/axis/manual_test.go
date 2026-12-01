@@ -180,3 +180,41 @@ func TestDeviceClientFromURL(t *testing.T) {
 		t.Fatalf("WebURL = %q", got)
 	}
 }
+
+// The context menu removes the manual entry a row came from.
+func TestManualSpecFor(t *testing.T) {
+	manual := []string{"192.168.1.40", "cam.local", "10.0.0.10-12"}
+	cases := []struct {
+		dev  Device
+		want string
+	}{
+		{Device{IP: "192.168.1.40"}, "192.168.1.40"},
+		{Device{IP: "192.168.1.40", Hostname: "cam1"}, "192.168.1.40"},
+		{Device{IP: "cam.local", Hostname: "cam"}, "cam.local"},
+		{Device{IP: "10.0.0.11"}, "10.0.0.10-12"},
+		// a hostname entry that resolved to an address
+		{Device{IP: "cam.local", ResolvedIPv4: "192.168.1.40"}, "192.168.1.40"},
+		// discovered devices are not in the manual list
+		{Device{IP: "192.168.1.99"}, ""},
+		{Device{IP: "10.0.0.13"}, ""},
+		{Device{}, ""},
+	}
+	for _, c := range cases {
+		if got := ManualSpecFor(manual, &c.dev); got != c.want {
+			t.Errorf("%q: %q, expected %q", c.dev.IP, got, c.want)
+		}
+	}
+	if got := ManualSpecFor(nil, &Device{IP: "192.168.1.40"}); got != "" {
+		t.Errorf("empty list: %q", got)
+	}
+}
+
+func TestSameManualTarget(t *testing.T) {
+	entry := Device{IP: "cam.local", Hostname: "cam.local"}
+	if !sameManualTarget(&entry, &Device{IP: "CAM.local"}) {
+		t.Error("hostname comparison is case sensitive")
+	}
+	if sameManualTarget(&entry, &Device{IP: "other.local"}) {
+		t.Error("different hostnames match")
+	}
+}

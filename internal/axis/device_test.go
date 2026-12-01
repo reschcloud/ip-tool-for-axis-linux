@@ -97,6 +97,14 @@ func TestNewStatuses(t *testing.T) {
 	if got := (Device{Online: true, ResolveKnown: true, ResolveFailed: true}).Status(); got != StatusUnresolved {
 		t.Fatalf("Status = %q", got)
 	}
+	// discovered, but the address is in a subnet this computer has no address in
+	if got := (Device{Online: true, Enriched: true, IP: "10.0.0.5", NoRouteIPv4: true}).Status(); got != StatusNoRoute {
+		t.Fatalf("Status = %q", got)
+	}
+	// a successful ping proves that the classification is stale
+	if got := (Device{Online: true, Enriched: true, IP: "10.0.0.5", NoRouteIPv4: true, Pingable: true}).Status(); got == StatusNoRoute {
+		t.Fatalf("reachable device classified as NoRoute: %q", got)
+	}
 	// reachable, but no VAPIX information at all
 	if got := (Device{Online: true, Enriched: true, IP: "10.0.0.5"}).Status(); got != StatusNoVAPIX {
 		t.Fatalf("Status = %q", got)
@@ -124,5 +132,30 @@ func TestMergeClearsAddressMetadata(t *testing.T) {
 	if d.IP != "10.0.0.6" || d.Iface != "" || d.ResolvedIPv4 != "" || len(d.IPv6) != 0 ||
 		d.RemoteIPv4Known || d.PingAddr != "" {
 		t.Fatalf("stale metadata after address change: %+v", d)
+	}
+}
+
+// A device in factory state can always create the first user – also when its device info is
+// locked (AXIS OS 11/12, P3225-VE Mk II 9.80). Otherwise the login/password flow recursed.
+func TestCanCreateUser(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		dev  Device
+		want bool
+	}{
+		{Device{NeedsSetup: &yes}, true},
+		{Device{NeedsSetup: &yes, Locked: &yes}, true}, // factory state, info locked
+		{Device{NeedsSetup: &yes, Locked: &yes, Online: true}, true},
+		{Device{NeedsSetup: &no}, false}, // configured: log in
+		{Device{NeedsSetup: &no, Locked: &yes}, false},
+		{Device{}, true},                  // unknown state
+		{Device{Locked: &yes}, false},     // locked info, no factory hint
+		{Device{AuthFailed: true}, false}, // wrong password known
+		{Device{Unlocked: true}, false},   // a user exists
+	}
+	for _, c := range cases {
+		if got := c.dev.CanCreateUser(); got != c.want {
+			t.Errorf("%+v: %v, expected %v", c.dev, got, c.want)
+		}
 	}
 }

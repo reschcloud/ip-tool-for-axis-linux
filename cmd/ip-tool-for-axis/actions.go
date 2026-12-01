@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
@@ -162,22 +163,6 @@ func label(d *axis.Device) string {
 	return d.IP
 }
 
-// needsInitialUser: creating the first administrator is possible – the device is in
-// factory state or its state is unknown. A configured device (also a locked one) needs
-// a login instead; the API cannot change an existing password.
-func needsInitialUser(d *axis.Device) bool {
-	if d == nil {
-		return false
-	}
-	if d.NeedsSetup != nil && !*d.NeedsSetup {
-		return false
-	}
-	if d.IsLocked() || d.Unlocked || d.AuthFailed {
-		return false
-	}
-	return true
-}
-
 // actionWithoutLogin: actions that can be used without an app login. The website has
 // its own login and live view may be enabled for anonymous viewers on the camera.
 func actionWithoutLogin(key string) bool {
@@ -197,7 +182,7 @@ func requiresLogin(d *axis.Device) bool {
 	if d.NeedsSetup != nil && *d.NeedsSetup {
 		return false
 	}
-	return !needsInitialUser(d)
+	return !d.CanCreateUser()
 }
 
 // ---------------------------------------------------------------- Login
@@ -311,6 +296,71 @@ func (w *window) askLogin(d *axis.Device, errMsg string, cb func(user, pass stri
 	pass.GrabFocus()
 }
 
+// usedIPv4 lists the IPv4 addresses of all known devices: a suggested secondary address
+// must not collide with a camera.
+func (w *window) usedIPv4() []string {
+	var used []string
+	for _, d := range w.reg.All() {
+		if ip := d.IPv4(); ip != "" {
+			used = append(used, ip)
+		}
+	}
+	return used
+}
+
+// subnetHelp explains why a discovered camera cannot be configured: its address is in a
+// subnet this computer has no address in, so the traffic leaves through the router. The
+// dialog offers the command that adds a temporary secondary address (ADR 0010) – the app
+// never changes the network configuration itself.
+func (w *window) subnetHelp(d *axis.Device) {
+	hint, ok := axis.ReachHint(d.IPv4(), d.Iface, w.usedIPv4())
+	if !ok || hint.Command == "" {
+		body := fmt.Sprintf("%s (%s) was found on the local network, but it cannot be reached.\n\n"+
+			"Check whether the camera is in a different subnet than this computer and add an "+
+			"address for that subnet in the network settings.", label(d), d.IP)
+		dlg := adw.NewAlertDialog("Camera not reachable", body)
+		dlg.AddResponse("close", "Close")
+		dlg.SetCloseResponse("close")
+		dlg.Present(w)
+		return
+	}
+	body := fmt.Sprintf("%s was found on the local network, but its address %s is in %s – "+
+		"this computer has no address in that subnet, so the camera cannot be reached.\n\n"+
+		"A temporary secondary address makes it reachable:", label(d), hint.IP, hint.Subnet)
+	dlg := adw.NewAlertDialog("Camera in a different subnet", body)
+	cmd := gtk.NewLabel(hint.Command)
+	cmd.SetSelectable(true)
+	cmd.SetXAlign(0)
+	cmd.SetWrap(true)
+	cmd.AddCSSClass("monospace")
+	frame := gtk.NewFrame("")
+	frame.SetChild(cmd)
+	extra := gtk.NewBox(gtk.OrientationVertical, 12)
+	extra.Append(frame)
+	extra.Append(note("Temporary: the address disappears on disconnect or reboot. " +
+		"The list updates within a few seconds afterwards."))
+	extra.Append(note("Undo: " + hint.Undo))
+	extra.Append(note("Permanent alternative: add " + hint.CIDR() + " in the " +
+		"network settings (NetworkManager: nmcli con mod \"<name>\" +ipv4.addresses " +
+		hint.CIDR() + ")."))
+	dlg.SetExtraChild(extra)
+	dlg.AddResponse("close", "Close")
+	dlg.AddResponse("copy", "Copy command")
+	dlg.SetResponseAppearance("copy", adw.ResponseSuggested)
+	dlg.SetDefaultResponse("copy")
+	dlg.SetCloseResponse("close")
+	dlg.ConnectResponse(func(r string) {
+		if r != "copy" {
+			return
+		}
+		if display := gdk.DisplayGetDefault(); display != nil {
+			display.Clipboard().SetText(hint.Command)
+		}
+		w.toast("Command copied – paste it into a terminal")
+	})
+	dlg.Present(w)
+}
+
 // loginCandidates: all other reachable devices without verified login
 // (locked, not logged in or wrong password), but not in factory state.
 func (w *window) loginCandidates(except string) []string {
@@ -421,7 +471,7 @@ func (w *window) onPassword() {
 }
 
 func (w *window) passwordAction(d *axis.Device) {
-	if !needsInitialUser(d) {
+	if !d.CanCreateUser() {
 		if !d.Unlocked {
 			// A user exists but we are not logged in: log in first (one password
 			// prompt). After that the password can be changed.
@@ -439,10 +489,10 @@ func (w *window) passwordAction(d *axis.Device) {
 		"From AXIS OS 10 on, a user name other than \"root\" is possible too."))
 	addHTTPWarning(dlg, d)
 	dlg.add(boxedList(user, p1, p2))
-	// power line frequency/mounting position only at commissioning (device without user)
-	freq, mount := setupRows()
+	// power line frequency/mounting position/IPv6 only at commissioning (device without user)
+	freq, mount, ipv6 := setupRows()
 	dlg.add(heading("Commissioning"))
-	dlg.add(boxedList(freq, mount))
+	dlg.add(boxedList(freq, mount, ipv6))
 	dlg.SetFocus(p1)
 	key, ip := d.Key(), d.IP
 	snap := *d
@@ -459,7 +509,7 @@ func (w *window) passwordAction(d *axis.Device) {
 			dlg.toast("Please use at least 8 characters")
 			return
 		}
-		setup := readSetup(freq, mount)
+		setup := readSetup(freq, mount, ipv6)
 		dlg.busy(true)
 		type result struct {
 			skipped  []string
@@ -603,9 +653,19 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 	dns1, dns2 := entryRow("DNS server 1", dns[0]), entryRow("DNS server 2", dns[1])
 	disableWhenOn(dnsDHCP, dns1, dns2)
 
+	ipv6 := switchRow("Enable IPv6", cfg.IPv6 != nil && *cfg.IPv6)
+	if cfg.IPv6 == nil {
+		ipv6.SetSensitive(false)
+		ipv6.SetSubtitle("This firmware doesn't offer the setting")
+	} else {
+		ipv6.SetSubtitle("Lets clients reach the camera via IPv6 (recommended)")
+	}
+
 	dlg := newFormDialog("Network – "+label(d), "Apply", 500)
 	dlg.add(heading("IPv4"))
 	dlg.add(boxedList(dhcp, addr, mask, gw))
+	dlg.add(heading("IPv6"))
+	dlg.add(boxedList(ipv6))
 	dlg.add(heading("Hostname"))
 	dlg.add(boxedList(hostDHCP, host))
 	dlg.add(heading("DNS"))
@@ -621,6 +681,10 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 		n.DHCP = dhcp.Active()
 		n.HostnameFromDHCP, n.Hostname = hostDHCP.Active(), strings.TrimSpace(host.Text())
 		n.DNSFromDHCP, n.DNS = dnsDHCP.Active(), nil
+		if cfg.IPv6 != nil {
+			on := ipv6.Active()
+			n.IPv6 = &on
+		}
 		if !n.DHCP {
 			n.Address, n.Gateway = strings.TrimSpace(addr.Text()), strings.TrimSpace(gw.Text())
 			p, err := axis.ParsePrefix(mask.Text())

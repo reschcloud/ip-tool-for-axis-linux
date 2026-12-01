@@ -146,13 +146,14 @@ func (b *batchDialog) settingsPage() *adw.NavigationPage {
 	initPw := switchRow("Set initial password on devices in factory state", factory > 0)
 	initPw.SetSubtitle("Creates the user above as administrator")
 	initPw.SetVisible(factory > 0)
-	freq, mount := setupRows()
+	freq, mount, ipv6 := setupRows()
 	freq.SetTitle("Also set power line frequency")
 	mount.SetTitle("Also set mounting position")
 	updPass2 := func() {
 		pass2.SetVisible(initPw.Active())
 		freq.SetVisible(initPw.Active())
 		mount.SetVisible(initPw.Active())
+		ipv6.SetVisible(initPw.Active())
 	}
 	initPw.NotifyProperty("active", updPass2)
 	updPass2()
@@ -166,7 +167,7 @@ func (b *batchDialog) settingsPage() *adw.NavigationPage {
 			loggedIn, len(b.devs), len(b.devs)-loggedIn)))
 	}
 	if needLogin {
-		box.Append(boxedList(user, pass, pass2, initPw, freq, mount))
+		box.Append(boxedList(user, pass, pass2, initPw, freq, mount, ipv6))
 	}
 
 	// network
@@ -416,7 +417,7 @@ func (b *batchDialog) settingsPage() *adw.NavigationPage {
 			s.User, s.Password, s.InitPassword = "", "", false
 		}
 		if s.InitPassword {
-			s.Setup = readSetup(freq, mount)
+			s.Setup = readSetup(freq, mount, ipv6)
 		}
 		switch {
 		case needLogin && (s.User == "" || s.Password == ""):
