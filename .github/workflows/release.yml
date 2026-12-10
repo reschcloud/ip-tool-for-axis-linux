@@ -1,21 +1,45 @@
-# Tests on every push/PR; on a tag "v*" additionally build packages and publish them as a release.
+# SPDX-FileCopyrightText: 2026 Michael Resch
+# SPDX-License-Identifier: EUPL-1.2
 #
-#   git tag v0.1.0 && git push origin v0.1.0
-#
-# Built natively on x86_64 and arm64 (GitHub runner ubuntu-24.04-arm, free for public repos).
-name: Build & Release
+# Release on tag vX.Y.Z: checks → verification → artifacts (packages, Flatpak) → GitHub
+# release. The GitHub release comes last: the update check trusts releases/latest.
+name: Release
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-  workflow_dispatch:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  verify:
+    name: Version and release notes
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags for packaging/scripts/version.sh
+      - id: v
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Release notes exist and have upgrade notes
+        run: |
+          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          test -f "$notes" || { echo "::error::$notes is missing"; exit 1; }
+          grep -Eq '^## (Upgrade notes|Beim Update beachten)' "$notes" \
+            || { echo "::error::$notes has no '## Upgrade notes'"; exit 1; }
+          grep -q '{{' "$notes" && { echo "::error::$notes still contains placeholders"; exit 1; }
+      - name: Tag matches the version in the code
+        run: |
+          code_version="$(sh packaging/scripts/version.sh)"
+          test "$code_version" = "${{ steps.v.outputs.version }}" \
+            || { echo "::error::tag ${GITHUB_REF_NAME} but code says $code_version"; exit 1; }
+
   build:
     strategy:
       fail-fast: false
@@ -25,43 +49,24 @@ jobs:
           - { runner: ubuntu-24.04-arm, goarch: arm64, arch: aarch64, debarch: arm64 }
     # Oldest supported Ubuntu = oldest glibc → binaries also run on Fedora and Arch.
     runs-on: ${{ matrix.runner }}
+    needs: [checks, verify]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # tags for packaging/scripts/version.sh
-
       - uses: actions/setup-go@v7
         with:
-          # Latest stable Go, not the minimum from go.mod: the minimum (1.24.0) has known
-          # vulnerabilities in the standard library (net/http …) that govulncheck reports,
-          # and release binaries should contain the patched standard library.
           go-version: stable
           check-latest: true
-          cache: true # otherwise the GTK bindings (cgo) take 10–15 min on every run
-
+          cache: true
       - name: Build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev libadwaita-1-dev libgirepository1.0-dev appstream desktop-file-utils
-
-      - name: Tests
-        run: make test
-
-      - name: Vulnerability check (govulncheck)
-        if: matrix.goarch == 'amd64'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-
-      - name: Validate desktop file and metainfo
-        run: |
-          desktop-file-validate data/*.desktop
-          appstreamcli validate --no-net data/*.metainfo.xml
-
       - name: Build
         run: make build
-
       - name: Packages (rpm, deb, arch)
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GOTOOLCHAIN: auto
           ARCH: ${{ matrix.goarch }}
@@ -74,16 +79,14 @@ jobs:
           mv ip-tool-for-axis_*_${{ matrix.debarch }}.deb       ip-tool-for-axis.${{ matrix.debarch }}.deb
           mv ip-tool-for-axis-*-${{ matrix.arch }}.pkg.tar.zst  ip-tool-for-axis.${{ matrix.arch }}.pkg.tar.zst
           ls -l
-
       - uses: actions/upload-artifact@v7
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: packages-${{ matrix.arch }}
           path: dist/
 
   flatpak:
-    # Releases only. The Flatpak build is still untested and doesn't block the release.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Still untested and doesn't block the release.
+    needs: [checks, verify]
     strategy:
       fail-fast: false
       matrix:
@@ -108,8 +111,8 @@ jobs:
 
   release:
     # also runs if only the (optional) Flatpak build fails
-    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [build, flatpak]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [verify, build, flatpak]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -127,8 +130,6 @@ jobs:
           cd out && sha256sum * > SHA256SUMS && ls -l
       - uses: softprops/action-gh-release@v3
         with:
+          name: "IP Tool for AXIS (Linux) ${{ needs.verify.outputs.version }}"
           files: out/*
-          generate_release_notes: true
-          # install/update instructions first, then the generated commit notes
-          body_path: packaging/release-notes.md
-          append_body: true
+          body_path: docs/release-notes/${{ github.ref_name }}.md

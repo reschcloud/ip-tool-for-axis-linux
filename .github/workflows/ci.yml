@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 Michael Resch
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Tests and checks on every push and pull request; release.yml runs the same workflow before
+# publishing a tag (STANDARD.md, section 7).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # Latest stable Go, not the minimum from go.mod: the minimum (1.24.0) has known
+          # vulnerabilities in the standard library that govulncheck reports.
+          go-version: stable
+          check-latest: true
+          cache: true
+      - name: Tests
+        run: make test
+
+  build:
+    name: Build (GUI, desktop metadata)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache: true # otherwise the GTK bindings (cgo) take 10–15 min on every run
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libgirepository1.0-dev appstream desktop-file-utils
+      - name: Validate desktop file and metainfo
+        run: |
+          desktop-file-validate data/*.desktop
+          appstreamcli validate --no-net data/*.metainfo.xml
+      - name: Build
+        run: make build
+      - name: Vulnerability check (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  licensing:
+    name: REUSE / licensing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: fsfe/reuse-action@v5
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: |
+          files=$(git ls-files '*.sh' ':!vendor')
+          [ -z "$files" ] || shellcheck -s sh -S warning $files
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # scan the whole history, not only the last commit
+      # gitleaks CLI instead of gitleaks-action: the action needs a paid license for
+      # organization repositories. False positives go into .gitleaksignore.
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git --redact -v /repo
