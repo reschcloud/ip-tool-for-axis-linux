@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Michael Resch
+# SPDX-License-Identifier: EUPL-1.2
+#
 # IP Tool for AXIS (Linux)
 #
 #   make                 build everything (the GUI needs gtk4 and libadwaita development packages)
@@ -49,8 +52,8 @@ install-app: $(BIN)
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
 		$(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/LICENSE
-	install -Dm644 THIRD_PARTY_LICENSES.md \
-		$(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/THIRD_PARTY_LICENSES.md
+	install -Dm644 THIRD_PARTY_NOTICES.md \
+		$(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/THIRD_PARTY_NOTICES.md
 	@[ -n "$(DESTDIR)" ] || sh packaging/scripts/app-postinstall.sh
 
 uninstall:
@@ -62,7 +65,7 @@ uninstall:
 	      $(DESTDIR)$(PREFIX)/share/icons/hicolor/256x256/apps/$(APP_ID).png \
 	      $(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
 	      $(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/LICENSE \
-	      $(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/THIRD_PARTY_LICENSES.md
+	      $(DESTDIR)$(PREFIX)/share/licenses/$(APP_ID)/THIRD_PARTY_NOTICES.md
 	-sh packaging/scripts/app-postinstall.sh
 
 packages: build

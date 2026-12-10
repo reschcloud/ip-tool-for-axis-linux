@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Michael Resch
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Licensing for files that cannot carry an SPDX header. Checked by `reuse lint` in CI.
+# Third-party files keep their own license: see THIRD_PARTY_NOTICES.md and the blocks below.
+version = 1
+
+[[annotations]]
+path = [
+  "**/*.md",
+  "docs/release-notes/*.template",
+  "docs/screenshots/**",
+  "data/screenshots/**",
+  "**/*.json",
+  "**/*.png",
+  "**/*.svg",
+  "**/*.webp",
+  "data/*.desktop",
+  "data/*.metainfo.xml",
+  "packaging/*.yml",
+  "packaging/*.yaml",
+  "packaging/flathub/*.yml",
+  "packaging/flathub/*.yaml",
+  "go.mod",
+  "go.sum",
+  ".github/**",
+  ".gitignore",
+  ".editorconfig",
+  "REUSE.toml",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Michael Resch"
+SPDX-License-Identifier = "EUPL-1.2"
+
+# Vendored Go modules ship with their own license files; THIRD_PARTY_NOTICES.md reproduces
+# them in every package. They are not relicensed.
+[[annotations]]
+path = ["vendor/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "The respective Go module authors"
+SPDX-License-Identifier = "MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MPL-2.0"

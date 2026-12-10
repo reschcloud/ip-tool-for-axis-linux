@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Michael Resch
 // SPDX-License-Identifier: EUPL-1.2
 
 // ip-tool-for-axis-cli – command line tool for finding and configuring Axis devices.

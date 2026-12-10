@@ -1,8 +1,9 @@
-# Third-party licences
+# Third-party notices
 
 IP Tool for AXIS (Linux) is licensed under the European Union Public Licence 1.2 (see
-[LICENSE](LICENSE)). It is built with the Go modules listed below, which keep their own licences.
-This file reproduces their licence texts and notices so that binary packages comply with them.
+[LICENSE](LICENSE)). It is built with the Go modules listed below, which keep their own licenses.
+This file reproduces their license texts and notices so that binary packages comply with them.
+The license texts are also available in [`LICENSES/`](LICENSES/).
 
 The modules are vendored in `vendor/`; the complete corresponding source code of the release is
 published in the Git repository and in the source archive attached to every GitHub release.

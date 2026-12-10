@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Michael Resch
+# SPDX-License-Identifier: EUPL-1.2
 # Fill the commit placeholder in the Flathub manifest after tagging a release.
 # Usage: packaging/flathub/prepare.sh v0.7.0
 set -eu
