@@ -6,6 +6,79 @@ Not an official product of Axis Communications AB.
 
 ![Main window: discovered cameras with model, serial number, hostname, IPv4/IPv6 address, interface, firmware, ping and login status](data/screenshots/main-window.png)
 
+## Quickstart
+
+You need Linux with GTK 4 and libadwaita ≥ 1.5 (Fedora, Ubuntu 24.04 or newer, Arch; x86_64
+or arm64). The script installs the package for your distribution – on Silverblue, Bazzite & co.
+the Flatpak bundle.
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
+```
+
+Open **IP Tool for AXIS (Linux)** from the app grid, or run `ip-tool-for-axis` in a terminal.
+Flathub availability is planned; the packaging/release checklist is in [FLATHUB.md](FLATHUB.md).
+
+### Other installation methods
+
+**Package:** download it from the release page and install it, e.g.
+`sudo dnf install ./ip-tool-for-axis*.rpm` or `sudo apt install ./ip-tool-for-axis*.deb`.
+The package manager pulls in the dependencies (GTK 4, libadwaita ≥ 1.5).
+
+**From source:**
+
+```sh
+# Fedora: sudo dnf install golang gtk4-devel libadwaita-devel gobject-introspection-devel
+# Ubuntu: sudo apt install golang libgtk-4-dev libadwaita-1-dev libgirepository1.0-dev
+make            # the first build takes ~10–15 min because of the GTK bindings
+sudo make install
+sudo make uninstall
+```
+
+**Remove** a package or Flatpak installation:
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+## Update
+
+Run the install command again – it downloads the latest release and replaces the installed
+version, keeping the settings and the list of manually added cameras:
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
+```
+
+The app checks GitHub once a day and shows **Update available** in the header bar; it never
+updates itself. The installed version is in Menu → "About IP Tool for AXIS (Linux)" or
+`ip-tool-for-axis-cli version`, and you can browse the
+[release history](https://github.com/reschcloud/ip-tool-for-axis-linux/releases).
+
+**Installed manually:** download the new package from the release page and install it the same
+way as the first time (`sudo dnf install ./ip-tool-for-axis*.rpm`, `sudo apt install ./ip-tool-for-axis*.deb`
+or `sudo pacman -U ./ip-tool-for-axis*.pkg.tar.zst`) – the package manager replaces the old version
+when the package name matches.
+
+**From source:**
+
+```sh
+git pull
+make
+sudo make install
+```
+
+### Moving from the old package
+
+The new package (`ip-tool-for-axis`) and Flatpak ID (`io.github.reschcloud.iptoolforaxis`) do not
+replace the old `axis-ip-tool` package or `io.github.reschcloud.AxisIpTool` Flatpak automatically.
+Remove the old installation separately if you no longer need it. Scripts that used `axisctl`
+should call `ip-tool-for-axis-cli` instead.
+
+To keep your preferences, close both apps and copy `settings.json` from the old `axis-ip-tool/`
+config directory to the new `ip-tool-for-axis/` directory (`~/.config` by default; Flatpak uses
+`~/.var/app/<app-id>/config` for each app ID). Sign in to My Axis again if you use firmware downloads.
+
 ## Features
 
 | Feature | Implementation |
@@ -33,77 +106,7 @@ Not an official product of Axis Communications AB.
 | Factory defaults (optionally including IP) | `factorydefault.cgi` / `hardfactorydefault.cgi` |
 | Firmware: compare with axis.com, download, update (several devices) | AXIS OS listings on axis.com (SHA-256), My Axis sign-in, `firmwaremanagement.cgi` |
 
-## Installation
-
-Flathub availability is planned; the packaging/release checklist is in [FLATHUB.md](FLATHUB.md).
-
-**One command** (Fedora, Ubuntu/Debian, Arch; x86_64 and arm64; Silverblue & co. automatically
-get the Flatpak variant):
-
-```sh
-curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
-```
-
-Remove:
-
-```sh
-curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh -s -- --uninstall
-```
-
-**Manually:** download the package from the release page and install it, e.g.
-`sudo dnf install ./ip-tool-for-axis*.rpm` or `sudo apt install ./ip-tool-for-axis*.deb`.
-The package manager pulls in the dependencies (GTK 4, libadwaita ≥ 1.5).
-
-**From source:**
-
-```sh
-# Fedora: sudo dnf install golang gtk4-devel libadwaita-devel gobject-introspection-devel
-# Ubuntu: sudo apt install golang libgtk-4-dev libadwaita-1-dev libgirepository1.0-dev
-make            # the first build takes ~10–15 min because of the GTK bindings
-sudo make install
-sudo make uninstall
-```
-
-## Updating
-
-At startup, the app checks GitHub for a newer stable release. If one is available, a small
-**Update available** button beside the app menu opens its release page. The app doesn't update
-itself. Find the installed version under Menu → "About IP Tool for AXIS (Linux)" or with
-`ip-tool-for-axis-cli version`.
-You can also browse the [release history](https://github.com/reschcloud/ip-tool-for-axis-linux/releases).
-
-**Installed with the install command** (package or Flatpak): just run the same command again –
-it downloads the latest version and replaces the installed one:
-
-```sh
-curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
-```
-
-**Installed manually:** download the new package from the release page and install it the same
-way as the first time (`sudo dnf install ./ip-tool-for-axis*.rpm`, `sudo apt install ./ip-tool-for-axis*.deb`
-or `sudo pacman -U ./ip-tool-for-axis*.pkg.tar.zst`) – the package manager replaces the old version
-when the package name matches.
-
-**From source:**
-
-```sh
-git pull
-make
-sudo make install
-```
-
-### Moving from the old package
-
-The new package (`ip-tool-for-axis`) and Flatpak ID (`io.github.reschcloud.iptoolforaxis`) do not
-replace the old `axis-ip-tool` package or `io.github.reschcloud.AxisIpTool` Flatpak automatically.
-Remove the old installation separately if you no longer need it. Scripts that used `axisctl`
-should call `ip-tool-for-axis-cli` instead.
-
-To keep your preferences, close both apps and copy `settings.json` from the old `axis-ip-tool/`
-config directory to the new `ip-tool-for-axis/` directory (`~/.config` by default; Flatpak uses
-`~/.var/app/<app-id>/config` for each app ID). Sign in to My Axis again if you use firmware downloads.
-
-## Command line
+### Command line
 
 ```sh
 ip-tool-for-axis-cli list                     # discover devices
@@ -144,20 +147,34 @@ ACCC8E000001;10.0.0.20;camera-entrance
 ACCC8E000002;10.0.0.21;camera-yard
 ```
 
-## Structure
+## Configuration
 
-```
-cmd/ip-tool-for-axis      GNOME app (Go, gotk4 + libadwaita)
-cmd/ip-tool-for-axis-cli  CLI (pure Go)
-internal/axis             discovery, VAPIX client, data model
-data/                     desktop file, metainfo, icons, screenshots
-packaging/                nfpm configuration, Flatpak manifests, install.sh, package scripts
-docs/adr/                 architecture decision records
-vendor/                   vendored Go modules (offline/Flathub builds)
-FLATHUB.md                Flathub release checklist
-```
+The app keeps its settings in `~/.config/ip-tool-for-axis/settings.json` (Flatpak:
+`~/.var/app/io.github.reschcloud.iptoolforaxis/config`); Menu → "Forget stored credentials"
+clears the in-memory logins. Passwords are never written to disk.
 
-## Notes
+| Setting | Default | Meaning |
+|---|---|---|
+| Use HTTPS only | off | Forbid the fallback to HTTP (Menu → "Use HTTPS only", `ip-tool-for-axis-cli --https-only`) |
+| Check axis.com for firmware updates | on | Compare the firmware column with axis.com in the background |
+| Check GitHub for app updates | on | At most once a day; "Check for updates now" runs it immediately |
+| Commissioning | 50 Hz, ceiling, IPv6 on | Remembered for the next `init` |
+| Manual cameras | – | The addresses, hostnames, URLs, CIDR prefixes and ranges added with **+** |
+
+Communication with the cameras uses **HTTPS** if the device offers it, otherwise HTTP
+(column "Connection"). The cameras' self-signed certificates are accepted without verification:
+encrypted, but no protection against an active attacker on the network.
+
+**Firmware update:** the firmware column shows when axis.com has a newer version on the device's
+track (LTS tracks stay on their track; menu → "Check axis.com for firmware updates" turns this
+off). Downloading needs a free Axis account: "Firmware" → "Sign in" opens the Axis sign-in page
+in an embedded browser (WebKitGTK 6.0, optional package); the app keeps only the session cookie
+(`~/.config/ip-tool-for-axis/myaxis-session.json`, mode 0600, valid for about four weeks), never
+the password. `ip-tool-for-axis-cli` uses the same session or `$AXIS_MYAXIS_SESSION`. Downloads
+are checked against the SHA-256 from axis.com and cached in `~/.cache/ip-tool-for-axis/firmware`;
+the device verifies the signature itself.
+
+## Operation
 
 - Devices are found in the same network segment (multicast is not routed). Cameras in other
   subnets or with a known address can be added manually (button **+** / menu → "Manual
@@ -171,39 +188,60 @@ FLATHUB.md                Flathub release checklist
 - When a camera has a user but the app is not logged in, the action buttons show a small
   padlock and open the login dialog first. After login, "Change password" changes an
   existing password via `pwdgrp.cgi`.
-- SSDP replies arrive on a random UDP port. A strict firewall may block them; the mDNS
-  discovery via Avahi is not affected.
-- Ping uses unprivileged ICMP sockets (`net.ipv4.ping_group_range`, allowed by default on
-  current distributions). Without them, reachability is checked via HTTP only.
-- A manually added hostname that cannot be resolved shows **Hostname not resolved**; a
-  reachable service that doesn't speak VAPIX (e.g. a web server on the same address) shows
-  **No VAPIX response**.
-- Communication with the cameras uses **HTTPS** if the device offers it, otherwise HTTP
-  (column "Connection"). The cameras' self-signed certificates are accepted without
-  verification: encrypted, but no protection against an active attacker on the network.
-  Menu → "Use HTTPS only" or `ip-tool-for-axis-cli --https-only` forbids the fallback to HTTP.
-- **Firmware update:** the firmware column shows when axis.com has a newer version on the
-  device's track (LTS tracks stay on their track; menu → "Check axis.com for firmware
-  updates" turns this off). Downloading needs a free Axis account: "Firmware" → "Sign in"
-  opens the Axis sign-in page in an embedded browser (WebKitGTK 6.0, optional package);
-  the app keeps only the session cookie (`~/.config/ip-tool-for-axis/myaxis-session.json`, mode
-  0600, valid for about four weeks), never the password. `ip-tool-for-axis-cli` uses the same session or
-  `$AXIS_MYAXIS_SESSION`. Downloads are checked against the SHA-256 from axis.com and cached
-  in `~/.cache/ip-tool-for-axis/firmware`; the device verifies the signature itself.
-- Screenshot for this README: `IP_TOOL_FOR_AXIS_SCREENSHOT=data/screenshots/main-window.png ip-tool-for-axis`
-  renders the window after a few seconds and quits.
+- **Backup and restore** only concerns the local settings: copy
+  `~/.config/ip-tool-for-axis/settings.json` (and the My Axis session file if you want to stay
+  signed in) to the new machine.
+- **Rollback:** install the previous package from the release page the same way as the update
+  (`sudo dnf install ./ip-tool-for-axis*.rpm`, `sudo apt install ./ip-tool-for-axis*.deb`,
+  `flatpak install --reinstall <older bundle>`), or check out the older tag and run
+  `make && sudo make install` for a source build. Settings survive because they are optional
+  JSON fields.
+- **Troubleshooting:** SSDP replies arrive on a random UDP port. A strict firewall may block
+  them; the mDNS discovery via Avahi is not affected. Ping uses unprivileged ICMP sockets
+  (`net.ipv4.ping_group_range`, allowed by default on current distributions); without them,
+  reachability is checked via HTTP only. A manually added hostname that cannot be resolved shows
+  **Hostname not resolved**; a reachable service that doesn't speak VAPIX (e.g. a web server on
+  the same address) shows **No VAPIX response**.
+
+## Development
+
+Instructions for development and for coding agents are in [AGENTS.md](AGENTS.md), decisions
+with their reasons in [docs/adr/](docs/adr/README.md), the Flathub checklist in
+[FLATHUB.md](FLATHUB.md).
+
+```sh
+git clone https://github.com/reschcloud/ip-tool-for-axis-linux.git
+cd ip-tool-for-axis-linux
+make                 # build everything into build/
+make test            # vet + tests (no GUI, fast)
+make gui             # GNOME app only
+make cli             # CLI only (pure Go)
+sudo make install    # install to /usr
+make packages        # rpm/deb/arch into dist/ (needs nfpm)
+make flatpak         # Flatpak bundle into dist/
+```
+
+```
+cmd/ip-tool-for-axis      GNOME app (Go, gotk4 + libadwaita)
+cmd/ip-tool-for-axis-cli  CLI (pure Go)
+internal/axis             discovery, VAPIX client, data model
+internal/appupdate        update check for the app itself
+data/                     desktop file, metainfo, icons, screenshots
+packaging/                nfpm configuration, Flatpak manifests, install.sh, package scripts
+docs/adr/                 architecture decision records
+vendor/                   vendored Go modules (offline/Flathub builds)
+FLATHUB.md                Flathub release checklist
+```
+
+Screenshot for this README: `IP_TOOL_FOR_AXIS_SCREENSHOT=data/screenshots/main-window.png ip-tool-for-axis`
+renders the window after a few seconds and quits.
 
 ## License
 
-Copyright © 2026 Michael Resch
+IP Tool for AXIS (Linux) is licensed under the [European Union Public Licence 1.2](LICENSE)
+(EUPL-1.2). Third-party components and their licenses are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-This program is free software: you can redistribute it and/or modify it under the terms of the
-[European Union Public Licence, version 1.2 (EUPL-1.2)](LICENSE), as published by the European
-Commission. It is distributed without any warranty.
-
-The EUPL is a copyleft licence available in all EU languages and is compatible with the GPLv2,
-GPLv3, LGPL and AGPLv3 (see the appendix of the licence text). Releases up to 0.5.1 were
-published under AGPL-3.0-or-later; from 0.6.0 the source is licensed under EUPL-1.2.
-
-The licences and notices of the bundled Go modules are listed in
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and installed with the packages.
+Copyright © 2026 Michael Resch. This program is distributed without any warranty. Releases up to
+0.5.1 were published under AGPL-3.0-or-later; from 0.6.0 the source is licensed under EUPL-1.2
+(see [ADR 0009](docs/adr/0009-relicense-eupl-1.2.md)).
