@@ -103,6 +103,8 @@ config directory to the new `ip-tool-for-axis/` directory (`~/.config` by defaul
 | Motorized lens: zoom, focus, autofocus, lens calibration | `opticscontrol.cgi` (Optics Control API) |
 | Several devices at once | password, sequential IPs, hostname pattern, time/NTP; CSV plan; log |
 | Open website, restart | default browser, `restart.cgi` |
+| Identify: flash the status LED (some models also play a sound) | `findmydevice.cgi`, fallback `ledcontrol/set.cgi` |
+| Export the device list | CSV (semicolon-separated, for spreadsheets) or JSON; menu → "Export device list", CLI `list -json`/`-csv` |
 | Factory defaults (optionally including IP) | `factorydefault.cgi` / `hardfactorydefault.cgi` |
 | Firmware: compare with axis.com, download, update (several devices) | AXIS OS listings on axis.com (SHA-256), My Axis sign-in, `firmwaremanagement.cgi` |
 
@@ -112,6 +114,8 @@ config directory to the new `ip-tool-for-axis/` directory (`~/.config` by defaul
 ip-tool-for-axis-cli list                     # discover devices
 ip-tool-for-axis-cli list -ip 192.168.0.90 -ip fe80::1234%eth0   # include manual targets
 ip-tool-for-axis-cli list -ip 'https://cam.example.com:8443, camera.local, 10.0.0.20-30'
+ip-tool-for-axis-cli list -json > devices.json   # or -csv for spreadsheets
+ip-tool-for-axis-cli identify 192.168.0.90    # flash the status LED for 30 s (-d 2m, -stop)
 ip-tool-for-axis-cli init 192.168.0.90        # create the first admin (50 Hz, ceiling mount)
 ip-tool-for-axis-cli init 192.168.0.90 -freq 60 -mount wall
 ip-tool-for-axis-cli net 192.168.0.90 -ip 10.0.0.20/24 -gw 10.0.0.1 -hostname camera-yard
@@ -125,6 +129,7 @@ ip-tool-for-axis-cli batch -ip 10.0.0.1/24 -csv plan.csv -dry-run   # preview CS
 ip-tool-for-axis-cli firmware 192.168.0.90                        # compare with axis.com
 ip-tool-for-axis-cli firmware 192.168.0.90 -version track         # update within the track
 ip-tool-for-axis-cli firmware 192.168.0.90 -file P3225-VE_Mk_II_9_80_132.bin
+ip-tool-for-axis-cli firmware 192.168.0.90 192.168.0.91 -version lts   # one after another
 ```
 
 ### Batch configuration

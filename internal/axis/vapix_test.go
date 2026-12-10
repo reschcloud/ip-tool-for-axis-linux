@@ -40,6 +40,9 @@ type fakeCamera struct {
 	optics             []map[string]any // requests to opticscontrol.cgi
 	frames             int              // number of MJPEG frames before the stream ends
 	serial             string           // SerialNumber in basicdeviceinfo.cgi ("" = default)
+	findMyDevice       bool             // findmydevice.cgi available (else only ledcontrol)
+	findCalls          []map[string]any // requests to findmydevice.cgi
+	ledQueries         []string         // raw queries sent to ledcontrol/set.cgi
 }
 
 func md5hex(s string) string { h := md5.Sum([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -256,6 +259,23 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/axis-cgi/time.cgi":
 		io.WriteString(w, `{"error":{"code":2002,"message":"Invalid time zone"}}`)
+	case "/axis-cgi/findmydevice.cgi":
+		if !f.findMyDevice {
+			w.WriteHeader(404)
+			return
+		}
+		var req map[string]any
+		json.Unmarshal(body, &req)
+		f.findCalls = append(f.findCalls, req)
+		io.WriteString(w, `{"apiVersion":"1.0","method":"`+req["method"].(string)+`","data":{}}`)
+	case "/axis-cgi/ledcontrol/getleds.cgi":
+		io.WriteString(w, `<?xml version="1.0"?><LedControlResponse SchemaVersion="1.0"><GetLedsSuccess>`+
+			`<Led><LedName>tallyled</LedName><Colors><ColorName>RED</ColorName></Colors></Led>`+
+			`<Led><LedName>statusled</LedName><Colors><ColorName>GREEN</ColorName><ColorName>RED</ColorName></Colors></Led>`+
+			`</GetLedsSuccess></LedControlResponse>`)
+	case "/axis-cgi/ledcontrol/set.cgi":
+		f.ledQueries = append(f.ledQueries, r.URL.RawQuery)
+		io.WriteString(w, `<?xml version="1.0"?><LedControlResponse SchemaVersion="1.0"><SetSuccess/></LedControlResponse>`)
 	default:
 		w.WriteHeader(404)
 	}

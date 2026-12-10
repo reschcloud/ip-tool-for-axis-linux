@@ -11,6 +11,9 @@ go into an ADR.
 - [ ] SSDP discovery against many real devices; more AXIS OS 12 and 9.x devices in general.
 - [ ] GUI offline transitions and IPv6 double-click.
 - [ ] My Axis sign-in with a real account.
+- [ ] Identify on real cameras: `findmydevice.cgi` (AXIS OS 11/12) and the `ledcontrol`
+      fallback on 9.x (P3225-VE Mk II); check the `getleds.cgi` response format.
+- [ ] CLI `firmware` with several devices on real cameras.
 - [ ] `make packages`, Flatpak build and `install.sh` outside this development environment.
 
 ## Later

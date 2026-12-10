@@ -209,6 +209,7 @@ func (w *window) build() {
 	menu.Append("Check GitHub for app updates", "win.app-update-check")
 	menu.Append("Check for updates now", "win.update-now")
 	menu.Append("Manual cameras", "win.manual")
+	menu.Append("Export device list …", "win.export")
 	menu.Append("Forget stored credentials", "win.forget")
 	menu.Append("About "+appName, "app.about")
 	mb := gtk.NewMenuButton()
@@ -282,6 +283,7 @@ func (w *window) build() {
 	for _, b := range []btn{
 		{"browser", "Open website", "web-browser-symbolic", false, w.onBrowser},
 		{"preview", "Live view", "camera-video-symbolic", false, w.onPreview},
+		{"identify", "Identify", "find-location-symbolic", false, w.onIdentify},
 		{"password", "Set password", "dialog-password-symbolic", false, w.onPassword},
 		{"network", "Network", "network-wired-symbolic", false, w.onNetwork},
 		{"time", "Date & time", "preferences-system-time-symbolic", false, w.onTime},
@@ -346,6 +348,7 @@ func (w *window) build() {
 		"search": func() { w.search.GrabFocus() },
 		"manual": w.onAddManual,
 		"forget": w.forgetCredentials,
+		"export": w.onExport,
 	} {
 		a := gio.NewSimpleAction(name, nil)
 		cb := cb
@@ -918,6 +921,9 @@ func (w *window) updateActions() {
 				b.SetTooltipText("Tries anonymous access; asks for login only if the camera requires it")
 			case "browser":
 				b.SetTooltipText("Opens the web interface – log in there if required")
+			case "identify":
+				b.SetTooltipText(fmt.Sprintf("Flashes the status LED for %d s (some models also play a sound)",
+					int(axis.IdentifyDuration/time.Second)))
 			}
 		}
 		if locked && !actionWithoutLogin(k) {

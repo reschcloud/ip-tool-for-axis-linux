@@ -34,7 +34,7 @@ const usage = `ip-tool-for-axis-cli – find and configure Axis devices
 Usage: ip-tool-for-axis-cli [--https-only] COMMAND …
 
 Commands:
-  list     [-t 5s] [-ip TARGET …]                   Discover devices on the network
+  list     [-t 5s] [-ip TARGET …] [-json | -csv]    Discover devices on the network
                                                      (TARGET: address, hostname, URL,
                                                      CIDR or range; repeatable)
   info     <ip>                                     Show model, firmware, network
@@ -45,11 +45,13 @@ Commands:
                 [-hostname H] [-dns A,B]            Configure network
   time     <ip> [-tz Europe/Vienna] [-sync=true]
                 [-ntp dhcp|off|SERVER,SERVER]       Set time zone/time/NTP
+  identify <ip> [-d 30s] [-stop]                    Flash the status LED to find the device
   restart  <ip>                                     Reboot
   reset    <ip> [-all] [-y]                         Factory defaults (-all: IP settings too)
   batch    [DEVICE …] [-csv PLAN] …                 Configure several devices (ip-tool-for-axis-cli batch -h)
-  firmware <ip> [-version V | -file F.bin]          Compare with axis.com / update firmware
-                [-factory none|soft|hard] [-y]      (ip-tool-for-axis-cli firmware -h)
+  firmware <ip> … [-version V | -file F.bin]        Compare with axis.com / update firmware,
+                [-factory none|soft|hard] [-y]      several devices one after another
+                                                     (ip-tool-for-axis-cli firmware -h)
   ptz      <ip> [-zoom in|out] [-af] [-calibrate]   Show PTZ/lens capabilities, test zoom/AF/calibration
   version                                           Show version
 
@@ -88,6 +90,8 @@ func main() {
 		err = cmdTime(ctx, args)
 	case "restart":
 		err = cmdRestart(ctx, args)
+	case "identify", "id":
+		err = cmdIdentify(ctx, args)
 	case "reset":
 		err = cmdReset(ctx, args)
 	case "batch":
@@ -142,10 +146,25 @@ func cmdList(ctx context.Context, args []string) error {
 	t := fs.String("t", "5s", "discovery duration (e.g. 5 or 10s)")
 	var ips stringList
 	fs.Var(&ips, "ip", "also monitor address, hostname, URL, CIDR or range; repeatable, may contain several entries")
+	asJSON := fs.Bool("json", false, "print the devices as JSON")
+	asCSV := fs.Bool("csv", false, "print the devices as CSV (semicolon-separated)")
 	fs.Parse(args)
+	if *asJSON && *asCSV {
+		return errors.New("-json and -csv exclude each other")
+	}
 	list, err := discover(ctx, *t, ips)
 	if err != nil {
 		return err
+	}
+	if *asJSON || *asCSV {
+		devs := make([]axis.Device, 0, len(list))
+		for _, d := range list {
+			devs = append(devs, *d)
+		}
+		if *asJSON {
+			return axis.WriteDevicesJSON(os.Stdout, devs)
+		}
+		return axis.WriteDevicesCSV(os.Stdout, devs)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "MODEL\tSERIAL\tHOSTNAME\tIPV4\tIPV6\tINTERFACE\tFIRMWARE\tPING\tPING VIA\tROUTE\tCONNECTION\tSTATUS")
@@ -487,9 +506,12 @@ func cmdTime(ctx context.Context, args []string) error {
 func cmdFirmware(ctx context.Context, args []string) error {
 	fs, user := authFlags("firmware")
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, `Usage: ip-tool-for-axis-cli firmware <ip> [options]
+		fmt.Fprint(os.Stderr, `Usage: ip-tool-for-axis-cli firmware <ip> [<ip> …] [options]
 
 Without -version/-file: shows the installed firmware and the versions on axis.com.
+With several devices, all are checked and downloaded first; after one confirmation
+they are updated one after another (an error does not stop the others). The password
+is asked once and reused; a device with a different password asks again.
 Downloading from axis.com needs a My Axis sign-in: sign in once in the GUI
 (Firmware update → Sign in) or set $AXIS_MYAXIS_SESSION to the value of the
 axis_connect_session_sid cookie of www.axis.com.
@@ -503,9 +525,9 @@ axis_connect_session_sid cookie of www.axis.com.
 	yes := fs.Bool("y", false, "don't ask")
 	dlOnly := fs.Bool("download-only", false, "only download into the cache, don't update")
 	fs.Parse(reorder(args))
-	ip, err := oneArg(fs)
-	if err != nil {
-		return err
+	ips := fs.Args()
+	if len(ips) == 0 {
+		return errors.New("specify at least one IP address")
 	}
 	switch *factory {
 	case axis.FactoryDefaultNone, axis.FactoryDefaultSoft, axis.FactoryDefaultHard:
@@ -515,119 +537,197 @@ axis_connect_session_sid cookie of www.axis.com.
 	if *version != "" && *file != "" {
 		return errors.New("-version and -file exclude each other")
 	}
+	multi := len(ips) > 1
 
-	c, err := login(ctx, ip, *user)
+	// check (and download) everything first, so the confirmation covers all devices
+	var cat *axis.FirmwareCatalog
+	if *file == "" {
+		cat = axis.NewFirmwareCatalog()
+	}
+	pw := os.Getenv("AXIS_PASSWORD")
+	var todo []*fwJob
+	failed := 0
+	for i, ip := range ips {
+		if multi {
+			if i > 0 {
+				fmt.Println()
+			}
+			fmt.Printf("[%d/%d] %s\n", i+1, len(ips), ip)
+		}
+		j, err := prepareFirmware(ctx, cat, ip, *user, &pw, *version, *file)
+		if err != nil {
+			if !multi || errors.Is(err, context.Canceled) {
+				return err
+			}
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			failed++
+			continue
+		}
+		if j != nil {
+			todo = append(todo, j)
+		}
+	}
+	if *version == "" && *file == "" || *dlOnly || len(todo) == 0 {
+		return fwSummary(failed, len(ips))
+	}
+
+	fmt.Println()
+	for _, j := range todo {
+		fmt.Printf("Update %s (%s) from %s with %s\n", j.info.Model, j.ip, j.info.Firmware, filepath.Base(j.path))
+	}
+	if *factory != axis.FactoryDefaultNone {
+		fmt.Printf("and reset to factory defaults (%s).\n", *factory)
+	}
+	what := "The device restarts"
+	if len(todo) > 1 {
+		what = fmt.Sprintf("%d devices are updated one after another; each restarts", len(todo))
+	}
+	if !*yes && !confirm(what+" and is unavailable for several minutes. Continue? [y/N] ") {
+		return errors.New("cancelled")
+	}
+	for i, j := range todo {
+		if multi {
+			fmt.Printf("\n[%d/%d] %s (%s)\n", i+1, len(todo), j.info.Model, j.ip)
+		}
+		if err := upgradeFirmware(ctx, j, *factory); err != nil {
+			if !multi || errors.Is(err, context.Canceled) {
+				return err
+			}
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			failed++
+		}
+	}
+	return fwSummary(failed, len(ips))
+}
+
+// fwJob is one device of a firmware update with its prepared file.
+type fwJob struct {
+	ip   string
+	c    *axis.Client
+	info axis.Device
+	path string
+}
+
+func fwSummary(failed, total int) error {
+	switch {
+	case failed == 0:
+		return nil
+	case total == 1:
+		return errors.New("failed")
+	}
+	return fmt.Errorf("%d of %d devices failed", failed, total)
+}
+
+// prepareFirmware logs in, shows the installed and available firmware and – with version
+// or file – returns the job with the downloaded/local file. pw is shared between devices:
+// it is asked if empty and again if the device rejects it.
+func prepareFirmware(ctx context.Context, cat *axis.FirmwareCatalog, ip, user string, pw *string,
+	version, file string) (*fwJob, error) {
+	c, err := loginWith(ctx, ip, user, pw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	info, err := c.BasicInfo(ctx)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	fmt.Printf("Device:    %s (%s)\nInstalled: %s\n", info.Model, ip, info.Firmware)
+	j := &fwJob{ip: ip, c: c, info: info, path: file}
+	if file != "" {
+		return j, nil
 	}
 	prod, _ := c.ProductNumber(ctx)
-	fmt.Printf("Device:    %s (%s)\nInstalled: %s\n", info.Model, ip, info.Firmware)
-
-	path := *file
-	if path == "" {
-		cat := axis.NewFirmwareCatalog()
-		p, ok, err := cat.FindProduct(ctx, prod, info.Model)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("no firmware for %q on axis.com – use -file", info.Model)
-		}
-		versions, err := cat.Versions(ctx, p)
-		if err != nil {
-			return err
-		}
-		cur, _ := axis.ParseFWVersion(info.Firmware)
-		choices := axis.FirmwareChoices(cur, versions)
-		fmt.Printf("axis.com:  %s/%s\n", p.Source, p.Folder)
-		if len(choices) == 0 {
-			fmt.Println("Up to date – no newer firmware on axis.com.")
-		}
+	p, ok, err := cat.FindProduct(ctx, prod, info.Model)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("no firmware for %q on axis.com – use -file", info.Model)
+	}
+	versions, err := cat.Versions(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	cur, _ := axis.ParseFWVersion(info.Firmware)
+	choices := axis.FirmwareChoices(cur, versions)
+	fmt.Printf("axis.com:  %s/%s\n", p.Source, p.Folder)
+	if len(choices) == 0 {
+		fmt.Println("Up to date – no newer firmware on axis.com.")
+	}
+	for _, ch := range choices {
+		fmt.Printf("  %-12s %-30s %s\n", ch.Version, ch.Label, ch.Version.TrackName())
+	}
+	if version == "" {
+		return nil, nil
+	}
+	var target axis.FWVersion
+	pick := func(label string) {
 		for _, ch := range choices {
-			fmt.Printf("  %-12s %-30s %s\n", ch.Version, ch.Label, ch.Version.TrackName())
-		}
-		if *version == "" {
-			return nil
-		}
-		var target axis.FWVersion
-		pick := func(label string) {
-			for _, ch := range choices {
-				if strings.Contains(ch.Label, label) {
-					target = ch.Version
-				}
+			if strings.Contains(ch.Label, label) {
+				target = ch.Version
 			}
 		}
-		switch strings.ToLower(*version) {
-		case "latest":
-			pick("Latest")
-			if target == nil && len(versions) > 0 {
-				target = versions[0]
-			}
-		case "lts":
-			pick("Latest LTS")
-		case "track":
-			pick("Current track")
-		default:
-			v, ok := axis.ParseFWVersion(*version)
-			if !ok {
-				return fmt.Errorf("invalid version %q", *version)
-			}
-			for _, x := range versions {
-				if x.Compare(v) == 0 {
-					target = x
-				}
-			}
-			if target == nil {
-				return fmt.Errorf("version %s not found on axis.com", v)
+	}
+	switch strings.ToLower(version) {
+	case "latest":
+		pick("Latest")
+		if target == nil && len(versions) > 0 {
+			target = versions[0]
+		}
+	case "lts":
+		pick("Latest LTS")
+	case "track":
+		pick("Current track")
+	default:
+		v, ok := axis.ParseFWVersion(version)
+		if !ok {
+			return nil, fmt.Errorf("invalid version %q", version)
+		}
+		for _, x := range versions {
+			if x.Compare(v) == 0 {
+				target = x
 			}
 		}
 		if target == nil {
-			return errors.New("no matching newer version")
-		}
-		f, err := cat.File(ctx, p, target)
-		if err != nil {
-			return err
-		}
-		sess, _ := axis.LoadMyAxisSession()
-		fmt.Printf("Downloading %s (%.1f MB)…\n", f.Name, float64(f.Size)/(1<<20))
-		path, err = cat.Download(ctx, f, sess.Value, cliProgress("Download"))
-		fmt.Println()
-		if err != nil {
-			return err
-		}
-		fmt.Println("Checksum OK:", path)
-		if *dlOnly {
-			return nil
+			return nil, fmt.Errorf("version %s not found on axis.com", v)
 		}
 	}
+	if target == nil {
+		return nil, errors.New("no matching newer version")
+	}
+	f, err := cat.File(ctx, p, target)
+	if err != nil {
+		return nil, err
+	}
+	sess, _ := axis.LoadMyAxisSession()
+	fmt.Printf("Downloading %s (%.1f MB)…\n", f.Name, float64(f.Size)/(1<<20))
+	j.path, err = cat.Download(ctx, f, sess.Value, cliProgress("Download"))
+	fmt.Println()
+	if err != nil {
+		return nil, err
+	}
+	fmt.Println("Checksum OK:", j.path)
+	return j, nil
+}
 
-	fmt.Printf("Update %s from %s with %s", info.Model, info.Firmware, filepath.Base(path))
-	if *factory != axis.FactoryDefaultNone {
-		fmt.Printf(" and reset to factory defaults (%s)", *factory)
-	}
-	fmt.Println(".")
-	if !*yes && !confirm("The device restarts and is unavailable for several minutes. Continue? [y/N] ") {
-		return errors.New("cancelled")
-	}
-	newVer, err := c.UpgradeFirmware(ctx, path, *factory, cliProgress("Upload"))
+// upgradeFirmware uploads the file and waits until the device is back (not after a
+// factory reset: the device then has no password or a new address).
+func upgradeFirmware(ctx context.Context, j *fwJob, factory string) error {
+	newVer, err := j.c.UpgradeFirmware(ctx, j.path, factory, cliProgress("Upload"))
 	fmt.Println()
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Upload complete, installing %s…\n", newVer)
-	if *factory == axis.FactoryDefaultHard {
+	if factory == axis.FactoryDefaultHard {
 		fmt.Println("Hard factory reset: the device loses its IP settings and password – not waiting for it.")
 		return nil
 	}
-	if *factory == axis.FactoryDefaultSoft {
+	if factory == axis.FactoryDefaultSoft {
 		fmt.Println("Factory reset: the device has no password afterwards (ip-tool-for-axis-cli init) – not waiting for it.")
 		return nil
 	}
-	err = c.WaitForUpgrade(ctx, info.Firmware, newVer, func(s axis.UpgradeStage) {
+	err = j.c.WaitForUpgrade(ctx, j.info.Firmware, newVer, func(s axis.UpgradeStage) {
 		switch s {
 		case axis.StageRestarting:
 			fmt.Println("Device is restarting…")
@@ -761,6 +861,36 @@ func cmdRestart(ctx context.Context, args []string) error {
 	return nil
 }
 
+func cmdIdentify(ctx context.Context, args []string) error {
+	fs, user := authFlags("identify")
+	d := fs.Duration("d", axis.IdentifyDuration, "how long the device signals (max. 1h)")
+	stop := fs.Bool("stop", false, "stop signalling")
+	fs.Parse(reorder(args))
+	ip, err := oneArg(fs)
+	if err != nil {
+		return err
+	}
+	c, err := login(ctx, ip, *user)
+	if err != nil {
+		return err
+	}
+	if *stop {
+		if err := c.StopIdentify(ctx); err != nil {
+			if errors.Is(err, axis.ErrNotSupported) {
+				return errors.New("this firmware cannot stop early – the LED stops by itself")
+			}
+			return err
+		}
+		fmt.Println("Stopped.")
+		return nil
+	}
+	if err := c.Identify(ctx, *d); err != nil {
+		return err
+	}
+	fmt.Printf("%s signals for %s (status LED, on some models a sound).\n", ip, min(max(*d, time.Second), time.Hour))
+	return nil
+}
+
 func cmdReset(ctx context.Context, args []string) error {
 	fs, user := authFlags("reset")
 	all := fs.Bool("all", false, "reset network settings too (device gets a new IP)")
@@ -825,7 +955,8 @@ func reorder(args []string) []string {
 func isBoolFlag(a string) bool {
 	a = strings.TrimLeft(a, "-")
 	switch a {
-	case "dhcp", "sync", "init", "y", "dry-run", "all", "download-only", "af", "calibrate":
+	case "dhcp", "sync", "init", "y", "dry-run", "all", "download-only", "af", "calibrate", "stop",
+		"json", "csv":
 		return true
 	}
 	return false
@@ -848,6 +979,26 @@ func login(ctx context.Context, ip, user string) (*axis.Client, error) {
 	}
 	c := axis.NewClient(ip, 80, user, pw)
 	return c, c.CheckLogin(ctx)
+}
+
+// loginWith logs in with the shared password *pw (asked if empty). If the device rejects
+// it, the password is asked once more for this device and kept for the next ones.
+func loginWith(ctx context.Context, ip, user string, pw *string) (*axis.Client, error) {
+	for try := 0; ; try++ {
+		if *pw == "" || try > 0 {
+			p, err := readPassword(ctx, fmt.Sprintf("Password for %s@%s: ", user, ip))
+			if err != nil {
+				return nil, err
+			}
+			*pw = p
+		}
+		c := axis.NewClient(ip, 80, user, *pw)
+		err := c.CheckLogin(ctx)
+		if err == nil || try > 0 || !errors.Is(err, axis.ErrAuth) || errors.Is(err, axis.ErrNoUser) {
+			return c, err
+		}
+		fmt.Fprintf(os.Stderr, "%s: %v\n", ip, err)
+	}
 }
 
 func localTZ() string {

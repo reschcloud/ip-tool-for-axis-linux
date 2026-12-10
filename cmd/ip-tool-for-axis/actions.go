@@ -904,6 +904,40 @@ func (w *window) onRestart() {
 	dlg.Present(w)
 }
 
+// onIdentify makes the device flash its status LED. The toast offers to stop early.
+func (w *window) onIdentify() {
+	d := w.selected()
+	if d == nil {
+		return
+	}
+	withLogin(w, d, "Identify", func(ctx context.Context, c *axis.Client) (struct{}, error) {
+		if err := c.CheckLogin(ctx); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, c.Identify(ctx, axis.IdentifyDuration)
+	}, func(struct{}) {
+		secs := uint(axis.IdentifyDuration / time.Second)
+		t := adw.NewToast(fmt.Sprintf("%s flashes its status LED for %d s", label(d), secs))
+		t.SetTimeout(secs)
+		t.SetButtonLabel("Stop")
+		snap, creds := *d, w.creds[d.Key()]
+		t.ConnectButtonClicked(func() {
+			async(func() (struct{}, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				return struct{}{}, snap.Client(creds[0], creds[1]).StopIdentify(ctx)
+			}, func(struct{}) {}, func(err error) {
+				if errors.Is(err, axis.ErrNotSupported) {
+					w.toast(label(&snap) + ": this firmware stops the LED by itself")
+					return
+				}
+				w.toast(fmt.Sprintf("%s: %v", label(&snap), err))
+			})
+		})
+		w.toasts.AddToast(t)
+	})
+}
+
 // onReset resets the device to factory defaults after confirmation.
 func (w *window) onReset() {
 	d := w.selected()

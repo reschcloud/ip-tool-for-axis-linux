@@ -79,6 +79,10 @@ reuse lint                  # licensing check (CI runs it too)
 - `firmware.go` / `fwmgr.go`: axis.com catalog (public listings, SHA-256, track choices; download
   needs the My Axis session cookie), `firmwaremanagement.cgi` upgrade and `WaitForUpgrade`.
   Own User-Agent on purpose; do not rely on the default Go UA being served without login.
+- `identify.go`: `Client.Identify`/`StopIdentify` – `findmydevice.cgi` (`find`/`stop`, admin,
+  max. 3600 s), fallback `ledcontrol/getleds.cgi` + `ledcontrol/set.cgi` (status LED, first
+  color; cannot be stopped early). `export.go`: `DeviceRecord`, `WriteDevicesCSV` (semicolon,
+  formula cells prefixed with `'`) and `WriteDevicesJSON` for the GUI export and CLI `list -json/-csv`.
 - `ptz.go` / `stream.go`: PTZ/optics APIs and the MJPEG stream (own multipart parser using
   Content-Length; no 8 s client timeout; snapshot polling fallback).
 
@@ -219,7 +223,9 @@ ADR 0010.
 - **Not fully tested**: applying network/time settings in the GUI on real cameras, NTP/preview on
   all models, SSDP against many real devices, `make packages`/Flatpak build/install.sh in this
   environment, GUI offline transitions, IPv6 double-click in the GUI, My Axis sign-in with a real
-  account. Live view/PTZ/optics were tested via the fake camera and partly via CLI on a P3225.
+  account, Identify (`findmydevice.cgi` and the `ledcontrol` fallback) on real cameras – the
+  `getleds.cgi` response format is parsed loosely because it is not documented. Live view/PTZ/
+  optics were tested via the fake camera and partly via CLI on a P3225.
 - Ideas and open points: [`docs/backlog.md`](docs/backlog.md).
 - Credentials are deliberately kept in memory only (`window.creds`); no keyring, no passwords in
   `settings.json`.
