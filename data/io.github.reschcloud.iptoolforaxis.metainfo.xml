@@ -27,7 +27,7 @@
   <screenshots>
     <screenshot type="default">
       <caption>Discovered cameras with status, IPv6 address and ping</caption>
-      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.7.0/data/screenshots/main-window.png</image>
+      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.8.0/data/screenshots/main-window.png</image>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/reschcloud/ip-tool-for-axis-linux</url>
@@ -45,6 +45,14 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.0" date="2026-12-10">
+      <description>
+        <p>The "Update available" hint opens a dialog with the new version, a link to its release
+          notes and the exact update command, and it can be ignored per release. The app checks
+          GitHub at most once a day and only from release builds; the menu offers "Check for
+          updates now" and an off switch.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-01">
       <description>
         <p>VAPIX now uses IPv6 when the camera offers it and falls back to IPv4 automatically;
