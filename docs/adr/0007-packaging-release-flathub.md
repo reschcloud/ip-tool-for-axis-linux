@@ -1,6 +1,6 @@
-# ADR 0007: Packaging, fixed artifacts and Flathub preparation
+# 0007 – Packaging, fixed artifacts and Flathub preparation
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

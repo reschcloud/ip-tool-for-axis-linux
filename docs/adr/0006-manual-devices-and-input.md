@@ -1,6 +1,6 @@
-# ADR 0006: Manual devices, hostnames/URLs/ranges and their monitoring semantics
+# 0006 – Manual devices, hostnames/URLs/ranges and their monitoring semantics
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

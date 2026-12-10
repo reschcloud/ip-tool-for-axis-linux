@@ -1,6 +1,6 @@
-# ADR 0003: GTK thread model, live cell updates and login gating
+# 0003 – GTK thread model, live cell updates and login gating
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

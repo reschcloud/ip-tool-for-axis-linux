@@ -1,6 +1,6 @@
-# ADR 0005: HTTPS policy, IPv6/link-local handling and browser forwarding
+# 0005 – HTTPS policy, IPv6/link-local handling and browser forwarding
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

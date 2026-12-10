@@ -1,6 +1,6 @@
-# ADR 0010: Cameras in a foreign subnet – hint instead of automatic address configuration
+# 0010 – Cameras in a foreign subnet – hint instead of automatic address configuration
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-12-01
 
 ## Context

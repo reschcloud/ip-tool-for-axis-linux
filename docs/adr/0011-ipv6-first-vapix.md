@@ -1,6 +1,6 @@
-# ADR 0011: IPv6-first VAPIX connections
+# 0011 – IPv6-first VAPIX connections
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-12-01
 
 ## Context

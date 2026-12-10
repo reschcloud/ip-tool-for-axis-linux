@@ -1,6 +1,6 @@
-# ADR 0004: VAPIX compatibility fallbacks, factory state and credentials
+# 0004 – VAPIX compatibility fallbacks, factory state and credentials
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

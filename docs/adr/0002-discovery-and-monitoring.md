@@ -1,6 +1,6 @@
-# ADR 0002: Dual-track discovery, continuous monitoring and the registry
+# 0002 – Dual-track discovery, continuous monitoring and the registry
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context

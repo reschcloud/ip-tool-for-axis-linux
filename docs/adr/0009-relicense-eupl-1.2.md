@@ -1,11 +1,11 @@
-# ADR 0009: Relicense the project under EUPL-1.2
+# 0009 – Relicense the project under EUPL-1.2
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-30
-- Supersedes: the licence decision in [ADR 0008](0008-language-branding-license.md)
 
 ## Context
 
+- Supersedes the licence decision in [ADR 0008](0008-language-branding-license.md).
 - The project was under GPL-3.0 until v0.2.0 and under AGPL-3.0-or-later from v0.3.0 to v0.5.1.
 - Michael Resch is the only copyright holder. The only other commits come from Dependabot
   (dependency bumps, no copyrightable content), so a relicensing does not need third-party
@@ -19,7 +19,7 @@
 - The vendored Go dependencies are MIT (weak), BSD-2-Clause (godbus), BSD-3-Clause (x/sync,
   x/sys, go4.org) and MPL-2.0 (gotk4, gotk4-adwaita). MPL-2.0 is listed as a compatible licence
   in the EUPL appendix, so the combination can be distributed. Their LICENSE files stay in
-  `vendor/`; binary packages ship the notices and licence texts in `THIRD_PARTY_LICENSES.md`
+  `vendor/`; binary packages ship the notices and licence texts in `THIRD_PARTY_NOTICES.md`
   (MPL-2.0 requires a source-availability notice).
 
 ## Decision
@@ -27,14 +27,16 @@
 - License the source from v0.6.0 under the **European Union Public Licence 1.2**, SPDX
   `EUPL-1.2`. The EUPL 1.2 permits distribution under later EUPL versions, so no `-or-later`
   suffix is used (SPDX has no such identifier for the EUPL).
+<!-- REUSE-IgnoreStart -->
 - Keep the `SPDX-License-Identifier: EUPL-1.2` header in every Go file.
+<!-- REUSE-IgnoreEnd -->
 - Use `EUPL-1.2` in AppStream (`project_license`) and in the nfpm package metadata. GTK's
   `Gtk.License` has no EUPL value, so the About dialog shows the official EUPL notice as custom
   licence text.
 - Releases up to v0.5.1 keep their original licence; the git history documents this.
 - Do not copy code from GPL/AGPL-only sources into the project: EUPL compatibility points from
   the EUPL to the other licences, not the other way round.
-- Keep `THIRD_PARTY_LICENSES.md` in sync with `vendor/` whenever dependencies change (regenerate
+- Keep `THIRD_PARTY_NOTICES.md` in sync with `vendor/` whenever dependencies change (regenerate
   it from the vendored LICENSE files and `vendor/modules.txt`).
 
 ## Consequences

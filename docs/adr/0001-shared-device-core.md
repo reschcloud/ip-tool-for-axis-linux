@@ -1,6 +1,6 @@
-# ADR 0001: One shared, GUI-independent device core
+# 0001 – One shared, GUI-independent device core
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-27
 
 ## Context
