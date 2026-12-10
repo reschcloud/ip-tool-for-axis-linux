@@ -1,4 +1,19 @@
+# Secrets and local configuration – never commit (AGENTS.md, "Conventions").
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Runtime data and backups – may contain personal data.
+backups/
+
+# Build output
 build/
 dist/
 .flatpak-builder/
+
+# Local coding-agent settings
 .claude/
