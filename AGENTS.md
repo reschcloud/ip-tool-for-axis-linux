@@ -1,13 +1,25 @@
 # IP Tool for AXIS (Linux) – agent guide
 
+Instructions for coding agents working on IP Tool for AXIS (Linux). This file is the single
+source of truth; `CLAUDE.md` only points here. Keep it current: when a command, an invariant or
+a convention changes, change it here in the same commit.
+
+Follows the reschcloud project standard 1.0
+(<https://github.com/reschcloud/project-template/blob/main/STANDARD.md>).
+
+## Overview
+
 GNOME app + CLI for finding Axis cameras and doing their basic configuration (model: AXIS IP
-Utility). Repository artifacts (UI text, comments, docs, ADRs, commit messages) are in **English**;
+Utility). Repository artifacts (UI text, comments, docs, ADRs, commit messages) are in English;
 the maintainer may talk to the agent in German.
 
-**This file is the single source of truth for agents.** `CLAUDE.md` only links here. Architecture
-principles are recorded as ADRs in [`docs/adr/`](docs/adr/README.md).
+Stack: Go; `cmd/ip-tool-for-axis` with gotk4 + libadwaita (cgo), `cmd/ip-tool-for-axis-cli` and
+`internal/axis` pure Go; packaged as rpm/deb/arch (nfpm) and Flatpak.
 
-## Commands and build
+**`CLAUDE.md` only links here.** Architecture principles are recorded as ADRs in
+[`docs/adr/`](docs/adr/README.md).
+
+## Commands
 
 ```sh
 make                 # build everything -> build/
@@ -18,6 +30,10 @@ make packages        # rpm/deb/arch into dist/ (needs nfpm)
 make flatpak         # Flatpak bundle into dist/
 ./build/ip-tool-for-axis-cli list -t 5
 IP_TOOL_FOR_AXIS_SCREENSHOT=$PWD/data/screenshots/main-window.png ./build/ip-tool-for-axis
+
+reuse lint                  # licensing check (CI runs it too)
+./scripts/release.sh X.Y.Z  # release (see "Release")
+./scripts/github-settings.sh  # Dependabot alerts/security updates (--check to verify)
 ```
 
 - Start with `make test`: it vets `./internal/... ./cmd/ip-tool-for-axis-cli` and tests
@@ -68,6 +84,10 @@ IP_TOOL_FOR_AXIS_SCREENSHOT=$PWD/data/screenshots/main-window.png ./build/ip-too
 
 `cmd/ip-tool-for-axis` is the GTK4/libadwaita GUI; `cmd/ip-tool-for-axis-cli` is the CLI with
 subcommands. Both use the same core types.
+
+`internal/appupdate` checks GitHub for a newer release of the app itself (not camera firmware).
+The GUI runs it at most once a day, honours the off setting and the dismissed version, and only
+shows the hint. See ADR 0012.
 
 ## Invariants and pitfalls
 
@@ -188,31 +208,40 @@ button, CLI note in `list` and after connection errors). Never configure an addr
 automatically – that needs `CAP_NET_ADMIN`, which neither a normal app nor a Flatpak has. See
 ADR 0010.
 
-## Testing status
+## Tests
 
 - Automated: VAPIX flow against a fake camera (digest auth, locked info, NTP, snapshot, registry,
   link-local precedence, expiry, parsers, IPv6 selection/netlink, forwarder), manual input/ranges,
-  ping fallback, password change, discovery/registry races (`go test -race ./internal/...`).
+  ping fallback, password change, discovery/registry races (`go test -race ./internal/...`), the
+  update check including the 24-hour interval.
 - Real cameras used during development: AXIS P3225-VE Mk II (9.80.x) and Q2101-TE (AXIS OS 11.11),
   plus an AXIS I8116-E (12.11.x) for anonymous live view/hostname/route/status checks.
 - **Not fully tested**: applying network/time settings in the GUI on real cameras, NTP/preview on
   all models, SSDP against many real devices, `make packages`/Flatpak build/install.sh in this
   environment, GUI offline transitions, IPv6 double-click in the GUI, My Axis sign-in with a real
   account. Live view/PTZ/optics were tested via the fake camera and partly via CLI on a P3225.
-- Open ideas: test more AXIS OS 12 and 9.x devices, GNOME keyring for credentials, Blueprint for
-  the UI, batch GUI on real cameras, gettext translations (currently English only).
+- Ideas and open points: [`docs/backlog.md`](docs/backlog.md).
+- Credentials are deliberately kept in memory only (`window.creds`); no keyring, no passwords in
+  `settings.json`.
 
-## Packaging and release
+## Release
 
+- Write `docs/release-notes/vX.Y.Z.md` first (user's point of view, section `## Upgrade notes`,
+  "None." if there are none); template: `docs/release-notes/vX.Y.Z.md.template`. Then run
+  `./scripts/release.sh X.Y.Z`: it checks the tree and the notes, commits "Release vX.Y.Z", tags
+  and pushes after asking.
+- The version is derived from the Git tag (`packaging/scripts/version.sh`) and injected with
+  `-ldflags`; there is no version constant to bump.
 - One package `ip-tool-for-axis` (GUI + CLI) for x86_64/arm64. Release builds natively on Ubuntu
   24.04 (`ubuntu-24.04`/`ubuntu-24.04-arm`, oldest glibc) so they also run on Fedora ≥ 40/Arch.
   nfpm architecture comes from `$ARCH` (`go env GOARCH`). Fixed release filenames
   (`ip-tool-for-axis.<arch>.rpm` etc.) are consumed by `packaging/install.sh`; change both together.
   openSUSE dependency names differ → build from source.
+- `.github/workflows/release.yml` runs `ci.yml`, verifies the tag against `version.sh` and the
+  release notes, builds the packages and publishes the GitHub release last (the update check
+  trusts `releases/latest`). The release body is `docs/release-notes/vX.Y.Z.md`.
 - `make packages` uses `nfpm` for RPM/DEB/Arch in `dist/`; `make flatpak` uses `flatpak-builder`.
   The AppStream screenshot URL and release notes are pinned to the release tag.
-  `packaging/release-notes.md` is the body of every GitHub release (install/update/uninstall
-  instructions, `body_path` + `append_body: true` in `release.yml`, generated commit notes follow).
 - Flathub preparation: lowercase app ID, vendored Go modules, offline build
   (`GOFLAGS=-mod=vendor`, `GOPROXY=off`), license in `/app/share/licenses/<app-id>/`, separate
   Flathub manifest in `packaging/flathub/`, screenshot 16:9. See [`FLATHUB.md`](FLATHUB.md) and
@@ -220,7 +249,8 @@ ADR 0010.
 
 ## Architecture decisions
 
-Read the ADRs before changing fundamental behavior:
+Read the ADRs before changing fundamental behavior. Index:
+[`docs/adr/README.md`](docs/adr/README.md), template `docs/adr/template.md`.
 
 - [0001 – shared device core](docs/adr/0001-shared-device-core.md)
 - [0002 – discovery, monitoring, registry](docs/adr/0002-discovery-and-monitoring.md)
@@ -233,3 +263,26 @@ Read the ADRs before changing fundamental behavior:
 - [0009 – relicensing to EUPL-1.2](docs/adr/0009-relicense-eupl-1.2.md)
 - [0010 – cameras in a foreign subnet](docs/adr/0010-foreign-subnet-hint.md)
 - [0011 – IPv6-first VAPIX](docs/adr/0011-ipv6-first-vapix.md)
+- [0012 – app update check](docs/adr/0012-app-update-check.md)
+- [0013 – design principles and deviations](docs/adr/0013-design-principles.md)
+- [0014 – record architecture decisions](docs/adr/0014-record-architecture-decisions.md)
+
+## Conventions
+
+- Language: code, comments, commit messages, this file, ADRs, script output and workflow files in
+  English; UI and README in English (German UI is a backlog item, ADR 0013). One language per
+  document type.
+- Every new source file starts with
+  `SPDX-FileCopyrightText: 2026 Michael Resch` and `SPDX-License-Identifier: EUPL-1.2`.
+  Documentation and files without comment syntax are covered by `REUSE.toml`; CI runs
+  `reuse lint`.
+- New shipped third-party code (vendored module, font, data set) goes into
+  `THIRD_PARTY_NOTICES.md` with version, license and location of the license text.
+- UI follows the shared design principles (ADR 0013); new literal colors must be readable in both
+  themes.
+- The app loads nothing from third parties in the UI; the server-side fetches (update check,
+  axis.com firmware catalog) send only what they need and can be switched off.
+- Never commit `.env` or other secrets (API keys, tokens, passwords, private keys, certificates),
+  files from `backups/`, or real personal data. Personal data only when explicitly asked to; use
+  made-up example data instead (`ACCC8E000001` etc.).
+- Do not change behavior described in an accepted ADR without writing a new ADR.
