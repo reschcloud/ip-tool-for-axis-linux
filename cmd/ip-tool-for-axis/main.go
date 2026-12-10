@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Michael Resch
 // SPDX-License-Identifier: EUPL-1.2
 
 // ip-tool-for-axis – GNOME app for finding Axis devices and doing their basic configuration,
@@ -12,6 +13,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
+	"ip-tool-for-axis/internal/appupdate"
 	"ip-tool-for-axis/internal/axis"
 )
 
@@ -25,6 +27,7 @@ var version = "dev"
 
 func main() {
 	axis.UserAgent = "ip-tool-for-axis/" + version
+	appupdate.UserAgent = "ip-tool-for-axis/" + version
 	if s, err := loadSettings(); err == nil {
 		axis.SetHTTPSOnly(s.HTTPSOnly)
 	}

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Michael Resch
 // SPDX-License-Identifier: EUPL-1.2
 
 package main
@@ -87,16 +88,20 @@ type window struct {
 	*adw.ApplicationWindow
 	app *adw.Application
 
-	reg        *axis.Registry // use in the GTK thread only
-	creds      map[string][2]string
-	fwd        *axis.Forwarder         // local forwardings to link-local IPv6 addresses
-	manual     []string                // manually added camera addresses (IPv4/IPv6)
-	disc       *axis.Discovery         // running discovery (for manual additions)
-	infoAt     map[string]time.Time    // last query with login (refreshInfo)
-	lastUser   string                  // user name entered last (preset)
-	lastForAll bool                    // "for all others too" chosen last
-	cells      map[string][]*gtk.Label // bound cells per device, for live updates
-	fwCheck    bool                    // compare firmware with axis.com (list hint)
+	reg           *axis.Registry // use in the GTK thread only
+	creds         map[string][2]string
+	fwd           *axis.Forwarder         // local forwardings to link-local IPv6 addresses
+	manual        []string                // manually added camera addresses (IPv4/IPv6)
+	disc          *axis.Discovery         // running discovery (for manual additions)
+	infoAt        map[string]time.Time    // last query with login (refreshInfo)
+	lastUser      string                  // user name entered last (preset)
+	lastForAll    bool                    // "for all others too" chosen last
+	cells         map[string][]*gtk.Label // bound cells per device, for live updates
+	fwCheck       bool                    // compare firmware with axis.com (list hint)
+	updateButton  *gtk.Button             // "Update available" hint in the header bar
+	updateTag     string                  // newer release currently shown
+	updateRunning bool                    // app update check in flight
+	updateCancel  context.CancelFunc      // stops the running update check
 
 	keys      *gtk.StringList
 	filter    *gtk.CustomFilter
@@ -147,8 +152,12 @@ func newWindow(app *adw.Application) *window {
 		if w.cancelScan != nil {
 			w.cancelScan()
 		}
+		if w.updateCancel != nil {
+			w.updateCancel()
+		}
 		return false
 	})
+	w.checkAppUpdate(false)
 	w.rescan()
 	return w
 }
@@ -197,6 +206,8 @@ func (w *window) build() {
 	menu := gio.NewMenu()
 	menu.Append("Use HTTPS only", "win.https-only")
 	menu.Append("Check axis.com for firmware updates", "win.fw-check")
+	menu.Append("Check GitHub for app updates", "win.app-update-check")
+	menu.Append("Check for updates now", "win.update-now")
 	menu.Append("Manual cameras", "win.manual")
 	menu.Append("Forget stored credentials", "win.forget")
 	menu.Append("About "+appName, "app.about")
@@ -374,6 +385,24 @@ func (w *window) build() {
 		}
 	})
 	w.AddAction(fwCheck)
+	appCheck := gio.NewSimpleActionStateful("app-update-check", nil,
+		glib.NewVariantBoolean(appUpdateCheckEnabled()))
+	appCheck.ConnectActivate(func(*glib.Variant) {
+		off := appUpdateCheckEnabled() // the state after this activation
+		if err := updateSettings(func(s *settings) { s.NoUpdateCheck = off }); err != nil {
+			w.toast("Setting not saved: " + err.Error())
+		}
+		appCheck.SetState(glib.NewVariantBoolean(!off))
+		if off {
+			w.setUpdateAvailable("")
+		} else {
+			w.checkAppUpdate(true)
+		}
+	})
+	w.AddAction(appCheck)
+	updateNow := gio.NewSimpleAction("update-now", nil)
+	updateNow.ConnectActivate(func(*glib.Variant) { w.checkAppUpdate(true) })
+	w.AddAction(updateNow)
 	w.updateActions()
 }
 

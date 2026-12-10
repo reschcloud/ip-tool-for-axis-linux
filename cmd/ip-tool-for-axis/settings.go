@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Michael Resch
 // SPDX-License-Identifier: EUPL-1.2
 
 package main
@@ -14,6 +15,12 @@ type settings struct {
 	HTTPSOnly bool `json:"httpsOnly"`
 	// don't compare the firmware with axis.com in the background
 	NoFirmwareCheck bool `json:"noFirmwareCheck,omitempty"`
+	// app update check (STANDARD.md, section 4): off switch, timestamp of the last completed
+	// check (RFC 3339), last newer release seen and the release the user dismissed
+	NoUpdateCheck   bool   `json:"noUpdateCheck,omitempty"`
+	UpdateCheckedAt string `json:"updateCheckedAt,omitempty"`
+	UpdateTag       string `json:"updateTag,omitempty"`
+	DismissedUpdate string `json:"dismissedUpdate,omitempty"`
 	// commissioning; nil = default (50 Hz, ceiling, IPv6 on), 0 or "" = don't change
 	PowerFrequency *int    `json:"powerFrequency,omitempty"`
 	Mount          *string `json:"mount,omitempty"`
@@ -91,4 +98,10 @@ func saveSettings(s settings) error {
 func firmwareCheckEnabled() bool {
 	s, _ := loadSettings()
 	return !s.NoFirmwareCheck
+}
+
+// appUpdateCheckEnabled: ask GitHub for a newer release of the app (default on).
+func appUpdateCheckEnabled() bool {
+	s, _ := loadSettings()
+	return !s.NoUpdateCheck
 }
