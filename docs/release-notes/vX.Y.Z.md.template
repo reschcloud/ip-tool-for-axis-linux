@@ -1,0 +1,38 @@
+# IP Tool for AXIS (Linux) X.Y.Z
+
+{{ONE_SENTENCE_SUMMARY_FROM_THE_USERS_POINT_OF_VIEW}}
+
+## Installation
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
+```
+
+The script installs the package for your distribution (Flatpak on Silverblue, Bazzite & co.).
+Alternatively install the asset for your distribution with `dnf`, `apt`, `pacman` or
+`flatpak install --user`, or build from source with `make && sudo make install`. Details:
+[README](../../README.md).
+
+## New
+
+- {{WHAT_USERS_CAN_DO_NOW}}
+
+## Changed
+
+- {{WHAT_BEHAVES_DIFFERENTLY}}
+
+## Fixed
+
+- {{WHAT_WAS_BROKEN}}
+
+## Upgrade notes
+
+None.
+
+<!--
+Mandatory section; the release workflow refuses a tag without it. Write "None." or list what
+users and packagers must know or do, for example:
+- The settings file gained/changed a key; defaults apply automatically.
+- A package/Flatpak ID changed, so the old installation must be removed separately.
+- A database or configuration migration runs on the first start.
+-->
