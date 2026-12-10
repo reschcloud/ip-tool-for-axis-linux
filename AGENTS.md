@@ -33,7 +33,7 @@ IP_TOOL_FOR_AXIS_SCREENSHOT=$PWD/data/screenshots/main-window.png ./build/ip-too
 
 reuse lint                  # licensing check (CI runs it too)
 ./scripts/release.sh X.Y.Z  # release (see "Release")
-./scripts/github-settings.sh  # Dependabot alerts/security updates (--check to verify)
+./scripts/github-settings.sh  # Dependabot alerts/security updates, secret scanning + push protection (--check)
 ```
 
 - Start with `make test`: it vets `./internal/... ./cmd/ip-tool-for-axis-cli` and tests
