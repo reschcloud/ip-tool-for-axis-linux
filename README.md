@@ -17,6 +17,16 @@ curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/
 ```
 
 Open **IP Tool for AXIS (Linux)** from the app grid, or run `ip-tool-for-axis` in a terminal.
+
+**Update:** run the same command again; your settings stay (details: [Update](#update)).
+
+**Uninstall:** the same script with `--uninstall`; your settings stay unless you delete them
+(details: [Uninstall](#uninstall)):
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
 Flathub availability is planned; the packaging/release checklist is in [FLATHUB.md](FLATHUB.md).
 
 ### Other installation methods
@@ -32,14 +42,9 @@ The package manager pulls in the dependencies (GTK 4, libadwaita ≥ 1.5).
 # Ubuntu: sudo apt install golang libgtk-4-dev libadwaita-1-dev libgirepository1.0-dev
 make            # the first build takes ~10–15 min because of the GTK bindings
 sudo make install
-sudo make uninstall
 ```
 
-**Remove** a package or Flatpak installation:
-
-```sh
-curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh -s -- --uninstall
-```
+To remove the app again, see [Uninstall](#uninstall).
 
 ## Update
 
@@ -78,6 +83,37 @@ should call `ip-tool-for-axis-cli` instead.
 To keep your preferences, close both apps and copy `settings.json` from the old `axis-ip-tool/`
 config directory to the new `ip-tool-for-axis/` directory (`~/.config` by default; Flatpak uses
 `~/.var/app/<app-id>/config` for each app ID). Sign in to My Axis again if you use firmware downloads.
+
+## Uninstall
+
+The install script removes the package or the Flatpak, whichever is installed:
+
+```sh
+curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+**Manually:** remove it with your package manager or Flatpak:
+
+```sh
+sudo dnf remove ip-tool-for-axis        # Fedora
+sudo apt remove ip-tool-for-axis        # Debian/Ubuntu
+sudo pacman -R ip-tool-for-axis         # Arch
+flatpak uninstall io.github.reschcloud.iptoolforaxis
+```
+
+**Installed from source:** run `sudo make uninstall` in the source directory (with the same
+`PREFIX` as for the installation).
+
+**Your data stays** – settings, the list of manually added cameras, the My Axis session and
+downloaded firmware are kept, so a later reinstall picks them up. To delete them as well:
+
+```sh
+rm -rf ~/.config/ip-tool-for-axis ~/.cache/ip-tool-for-axis ~/.local/share/ip-tool-for-axis
+rm -rf ~/.var/app/io.github.reschcloud.iptoolforaxis    # Flatpak
+```
+
+The app never changes your system's network configuration, so there is nothing else to undo.
+Settings on the cameras themselves stay as you configured them.
 
 ## Features
 

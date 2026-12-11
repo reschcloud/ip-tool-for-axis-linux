@@ -11,7 +11,8 @@ curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/
 The script installs the package for your distribution (Flatpak on Silverblue, Bazzite & co.).
 Alternatively install the asset for your distribution with `dnf`, `apt`, `pacman` or
 `flatpak install --user`, or build from source with `make && sudo make install`. Details:
-[README](../../README.md).
+[README](../../README.md). To remove it again, run the same script with
+`sh -s -- --uninstall`.
 
 ## New
 

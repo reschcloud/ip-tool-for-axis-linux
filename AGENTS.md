@@ -289,6 +289,9 @@ Read the ADRs before changing fundamental behavior. Index:
   `THIRD_PARTY_NOTICES.md` with version, license and location of the license text.
 - UI follows the shared design principles (ADR 0013); new literal colors must be readable in both
   themes.
+- `packaging/install.sh` must also uninstall (`--uninstall`) everything it installs, and the
+  README Quickstart shows install, update and uninstall (with details in `## Update` and
+  `## Uninstall`). Uninstalling keeps user data; the README says where it lives.
 - The app loads nothing from third parties in the UI; the server-side fetches (update check,
   axis.com firmware catalog) send only what they need and can be switched off.
 - Never commit `.env` or other secrets (API keys, tokens, passwords, private keys, certificates),
