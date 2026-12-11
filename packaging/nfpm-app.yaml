@@ -48,7 +48,7 @@ overrides:
     recommends: [webkitgtk6.0]
   deb:
     depends: [libgtk-4-1, "libadwaita-1-0 (>= 1.5)"]
-    recommends: [libwebkitgtk-6.0-4]
+    recommends: [libwebkitgtk-6.0-4, iputils-ping]
   archlinux:
     depends: [gtk4, libadwaita]
     recommends: ["webkitgtk-6.0: My Axis sign-in for firmware downloads"]

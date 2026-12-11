@@ -4,10 +4,12 @@
 package axis
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"net/netip"
+	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -241,6 +243,21 @@ func parseNeighbors(msgs []syscall.NetlinkMessage) []Neighbor6 {
 	return out
 }
 
+// systemPingAllNodes is PingAllNodes via the system ping binary (see Ping). Only the replies
+// in the neighbor table matter, so the exit status is ignored.
+func systemPingAllNodes(iface string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ping", "-6", "-n", "-q", "-c", "2", "-i", "0.2", "-w", "1",
+		"-I", iface, "ff02::1")
+	if err := cmd.Run(); err != nil && ctx.Err() == nil {
+		if _, ok := err.(*exec.ExitError); !ok {
+			return err // ping missing or not executable
+		}
+	}
+	return nil
+}
+
 // PingAllNodes sends an ICMPv6 echo to ff02::1 on the interface; the replies fill the
 // neighbor table. Uses an unprivileged ICMP socket (net.ipv4.ping_group_range).
 func PingAllNodes(iface string) error {
@@ -248,7 +265,14 @@ func PingAllNodes(iface string) error {
 	if err != nil {
 		return err
 	}
+	if icmpDenied.Load() {
+		return systemPingAllNodes(iface)
+	}
 	fd, err := syscall.Socket(syscall.AF_INET6, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_ICMPV6)
+	if denied(err) {
+		icmpDenied.Store(true)
+		return systemPingAllNodes(iface)
+	}
 	if err != nil {
 		return err
 	}

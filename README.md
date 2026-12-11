@@ -203,8 +203,11 @@ the device verifies the signature itself.
   JSON fields.
 - **Troubleshooting:** SSDP replies arrive on a random UDP port. A strict firewall may block
   them; the mDNS discovery via Avahi is not affected. Ping uses unprivileged ICMP sockets
-  (`net.ipv4.ping_group_range`, allowed by default on current distributions); without them,
-  reachability is checked via HTTP only. A manually added hostname that cannot be resolved shows
+  (`net.ipv4.ping_group_range`). Where the kernel refuses them (e.g. Ubuntu/Linux Mint), the
+  system `ping` is run instead; if that is missing too (Flatpak), reachability is checked via HTTP
+  only. For the faster socket ping there, run
+  `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"` (put it into `/etc/sysctl.d/` to keep
+  it). A manually added hostname that cannot be resolved shows
   **Hostname not resolved**; a reachable service that doesn't speak VAPIX (e.g. a web server on
   the same address) shows **No VAPIX response**.
 

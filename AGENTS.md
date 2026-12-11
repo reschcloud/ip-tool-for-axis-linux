@@ -114,10 +114,13 @@ shows the hint. See ADR 0012.
   Certificates are deliberately not verified or pinned. A manual URL's scheme/port wins. Warn
   before sending passwords over HTTP. See ADR 0005.
 - Background monitoring: ping every 2 s (unprivileged ICMP v4/v6, IPv4 first, IPv6 fallback for
-  hostnames), re-query every `CheckInterval` (10 s), IPv6 neighbors/SSDP every 10 s. Offline after
-  `MaxAge` (10 s) or 25 s for devices that never answer pings. `Merge` only sets `Online` true or
-  false on `Gone`; `Registry.Expire` clears it. Avoid status flicker: spinner only on first check or
-  user actions, routine updates silent (`infoRunning` vs `infoPending`).
+  hostnames; if the kernel refuses the socket with EACCES/EPERM – `ping_group_range` on
+  Ubuntu/Mint – `Ping`/`PingAllNodes` switch to the system `ping` binary for the session),
+  re-query every `CheckInterval` (10 s), IPv6 neighbors/SSDP every 10 s. Offline after `MaxAge`
+  (10 s) or 25 s for devices that never answer pings. A failed ping must not swallow the update:
+  resolved addresses/interface/route travel with it. `Merge` only sets `Online` true or false on
+  `Gone`; `Registry.Expire` clears it. Avoid status flicker: spinner only on first check or user
+  actions, routine updates silent (`infoRunning` vs `infoPending`).
 - IPv6: Axis often announces only IPv4 via mDNS. `ipv6.go` pings `ff02::1` on interfaces with
   devices and reads the neighbor table via netlink (no root), matched by MAC = serial. Prefer
   link-local (EUI-64 from MAC when possible). Browsers cannot open `fe80::…%iface` URLs; the GUI

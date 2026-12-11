@@ -286,19 +286,24 @@ func (d *discoverer) monitor(warn func(error)) {
 			}
 			go func(t target, cands []string, isHost bool) {
 				rtt, used, noReply, err := pingAny(cands, pingTimeout)
-				if err != nil && !noReply {
-					warnOnce.Do(func() {
-						warn(fmt.Errorf("ping not possible (%v) – reachability via HTTP only", err))
-					})
-					return
-				}
 				now := time.Now()
 				u := Device{Serial: t.serial, IP: t.ip, Port: t.port, Scheme: t.scheme,
-					HTTPSPort: t.httpsPort, PingAt: now, Ping: rtt, PingAddr: used,
+					HTTPSPort: t.httpsPort,
 					ResolvedIPv4: t.resolvedIPv4, IPv6: t.resolvedIPv6, Iface: t.iface,
 					ResolveFailed: isHost && t.resolveFailed, ResolveKnown: isHost,
 					RemoteIPv4: t.remote4, RemoteIPv4Known: t.remote4Known,
 					RemoteIPv6: t.remote6, RemoteIPv6Known: t.remote6Known}
+				if err != nil && !noReply {
+					warnOnce.Do(func() {
+						warn(fmt.Errorf("ping not possible (%v) – reachability via HTTP only", err))
+					})
+					// Still report the resolved addresses/route: they don't depend on ping.
+					if d.ctx.Err() == nil {
+						d.found(u)
+					}
+					return
+				}
+				u.PingAt, u.Ping, u.PingAddr = now, rtt, used
 				if err != nil {
 					u.Ping = -1
 				} else {
