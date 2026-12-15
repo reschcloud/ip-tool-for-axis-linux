@@ -65,6 +65,18 @@ way as the first time (`sudo dnf install ./ip-tool-for-axis*.rpm`, `sudo apt ins
 or `sudo pacman -U ./ip-tool-for-axis*.pkg.tar.zst`) – the package manager replaces the old version
 when the package name matches.
 
+**Flatpak:** `flatpak update` does not update the app – it is installed from a bundle file, not
+from a Flatpak repository, so Flatpak knows no source for new versions. The install command
+above updates it; by hand, download the bundle for your architecture from the release page and
+install it again:
+
+```sh
+flatpak install --user --reinstall ./io.github.reschcloud.iptoolforaxis.x86_64.flatpak   # or .aarch64
+```
+
+Settings stay in `~/.var/app/io.github.reschcloud.iptoolforaxis`. Once the app is on Flathub,
+`flatpak update` will work.
+
 **From source:**
 
 ```sh
