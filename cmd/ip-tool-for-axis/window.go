@@ -701,6 +701,18 @@ func (w *window) rerender(key string) {
 	}
 }
 
+// setTip changes a tooltip only when its text changes. Cells are rendered again on every
+// ping (2 s); setting the tooltip each time – worse, clearing it first – makes an open
+// tooltip close and reopen.
+func setTip(w interface {
+	TooltipText() string
+	SetTooltipText(string)
+}, text string) {
+	if w.TooltipText() != text {
+		w.SetTooltipText(text)
+	}
+}
+
 // setLink gives a label the look of a link (link color, underline on hover, pointer).
 func setLink(l *gtk.Label, on bool) {
 	if on {
@@ -768,7 +780,7 @@ func (w *window) renderLink(ce *cell, idx int, d *axis.Device) {
 			tip = "All IPv6 addresses:\n" + strings.Join(d.IPv6, "\n") + "\n\n" + tip
 		}
 	}
-	l.SetTooltipText(tip)
+	setTip(l, tip)
 }
 
 // onLink opens the web interface via the address in the clicked cell.
@@ -800,7 +812,7 @@ func (w *window) onLink(idx int, ce *cell) {
 func (w *window) renderPing(ce *cell, d *axis.Device) {
 	l := ce.l
 	l.RemoveCSSClass("warning")
-	l.SetTooltipText("")
+	pingTip := ""
 	if !d.PingAt.IsZero() {
 		tip := "Last ping: " + d.PingAt.Format("15:04:05") + " (every 2 s)"
 		switch {
@@ -814,17 +826,18 @@ func (w *window) renderPing(ce *cell, d *axis.Device) {
 				tip += " (" + f + ")"
 			}
 		}
-		l.SetTooltipText(tip)
+		pingTip = tip
 		if d.Ping < 0 {
 			l.AddCSSClass("warning")
 		}
 	}
+	setTip(l, pingTip)
 	route := routeOf(d)
 	ce.route.SetVisible(route != routeLocal)
 	ce.fork.SetVisible(route == routeRouter)
 	ce.warn.SetVisible(route == routeNoRoute)
 	if route == routeLocal {
-		ce.route.SetTooltipText("")
+		setTip(ce.route, "")
 		return
 	}
 	var parts []string
@@ -845,7 +858,7 @@ func (w *window) renderPing(ce *cell, d *axis.Device) {
 		tip += "The camera is in another subnet than this computer and is reached through a " +
 			"router (gateway)."
 	}
-	ce.route.SetTooltipText(tip)
+	setTip(ce.route, tip)
 }
 
 // renderConnection: green lock = HTTPS with a certificate valid for the host name, grey
@@ -854,28 +867,29 @@ func renderConnection(ce *cell, d *axis.Device) {
 	for _, c := range []string{"success", "error", "dim-label"} {
 		ce.icon.RemoveCSSClass(c)
 	}
-	ce.root.SetTooltipText("")
+	tip := ""
 	ce.icon.SetVisible(d.Connection() != "")
 	switch d.Connection() {
 	case "HTTPS":
 		ce.icon.SetFromIconName("channel-secure-symbolic")
 		if d.CertValid != nil && *d.CertValid {
 			ce.icon.AddCSSClass("success")
-			ce.root.SetTooltipText("Encrypted – the certificate is valid for " + d.WebHostname())
+			tip = "Encrypted – the certificate is valid for " + d.WebHostname()
 		} else {
 			ce.icon.AddCSSClass("dim-label")
-			ce.root.SetTooltipText("Encrypted – the certificate is not valid for the host name " +
-				"(e.g. self-signed) and is not checked")
+			tip = "Encrypted – the certificate is not valid for the host name " +
+				"(e.g. self-signed) and is not checked"
 		}
 	case "HTTP":
 		ce.icon.SetFromIconName("channel-insecure-symbolic")
 		ce.icon.AddCSSClass("error")
 		if d.Scheme == "http" {
-			ce.root.SetTooltipText("Unencrypted – explicitly selected in the manual URL")
+			tip = "Unencrypted – explicitly selected in the manual URL"
 		} else {
-			ce.root.SetTooltipText("Unencrypted – the device does not offer HTTPS")
+			tip = "Unencrypted – the device does not offer HTTPS"
 		}
 	}
+	setTip(ce.root, tip)
 }
 
 // manualSpec returns the manual entry d belongs to ("" = discovered). Cached: the status
@@ -899,10 +913,10 @@ func (w *window) renderStatus(key string, ce *cell, d *axis.Device) {
 		l.RemoveCSSClass(c)
 	}
 	setLink(l, false)
-	l.SetTooltipText("")
+	tip := "" // set once at the end: clearing it first closes an open tooltip on every ping
 	if spec := w.manualSpec(d); spec != "" {
 		ce.badge.SetVisible(true)
-		ce.badge.SetTooltipText("Added manually: " + spec)
+		setTip(ce.badge, "Added manually: "+spec)
 		ce.badge.UpdateProperty([]gtk.AccessibleProperty{gtk.AccessiblePropertyLabel},
 			[]coreglib.Value{*coreglib.NewValue("Added manually: " + spec)})
 	} else {
@@ -929,45 +943,45 @@ func (w *window) renderStatus(key string, ce *cell, d *axis.Device) {
 	case d.Status() == axis.StatusNoRoute:
 		setLink(l, true)
 		l.SetText("⚠ " + axis.StatusNoRoute)
-		l.SetTooltipText("The camera is on this network, but its address is in a subnet this " +
-			"computer has no address in.\nClick for a command that makes it reachable.")
+		tip = "The camera is on this network, but its address is in a subnet this " +
+			"computer has no address in.\nClick for a command that makes it reachable."
 	case !d.Online:
 		l.AddCSSClass("dim-label")
 	case d.Status() == axis.StatusUnresolved:
 		l.AddCSSClass("warning")
 		l.SetText("⚠ " + axis.StatusUnresolved)
-		l.SetTooltipText("The hostname could not be resolved. Check DNS or enter an IP address.")
+		tip = "The hostname could not be resolved. Check DNS or enter an IP address."
 	case d.Status() == axis.StatusNoVAPIX:
 		l.AddCSSClass("warning")
 		l.SetText("⚠ " + axis.StatusNoVAPIX)
-		l.SetTooltipText("The device answers, but none of the Axis VAPIX interfaces this app " +
+		tip = "The device answers, but none of the Axis VAPIX interfaces this app " +
 			"uses (basicdeviceinfo.cgi, systemready.cgi, param.cgi, pwdgrp.cgi).\n\n" +
 			"Possible causes: not an Axis device, a web server or proxy in front of it, or " +
 			"very old firmware (5.x and older) that the app cannot query. Opening the web " +
 			"interface shows which one it is; update very old firmware with the AXIS Device " +
-			"Manager or the camera's web interface.")
+			"Manager or the camera's web interface."
 	case d.AuthFailed:
 		setLink(l, true)
 		l.SetText("🔑 " + axis.StatusAuthFailed)
-		l.SetTooltipText("User name or password rejected (or no admin rights) – click to log in again")
+		tip = "User name or password rejected (or no admin rights) – click to log in again"
 	case d.Status() == axis.StatusLoggedIn:
 		l.AddCSSClass("success")
 		l.SetText("✓ " + axis.StatusLoggedIn)
-		l.SetTooltipText("Credentials verified")
+		tip = "Credentials verified"
 	case d.Status() == axis.StatusNotLoggedIn:
 		setLink(l, true)
 		l.SetText("🔑 " + axis.StatusNotLoggedIn)
-		tip := "Device is set up, password not entered yet – click to log in"
+		tip = "Device is set up, password not entered yet – click to log in"
 		if d.IsLocked() {
 			tip += "\nThe device only shows firmware and exact model after login."
 		}
-		l.SetTooltipText(tip)
 	case d.NeedsSetup != nil && *d.NeedsSetup:
 		setLink(l, true)
-		l.SetTooltipText("Click to create the first administrator")
+		tip = "Click to create the first administrator"
 	default:
 		l.AddCSSClass("warning")
 	}
+	setTip(l, tip)
 }
 
 // onStatusClicked: a click on "Not logged in"/"Wrong password" logs in, on
@@ -1126,46 +1140,47 @@ func (w *window) updateActions() {
 			b.SetVisible(len(sel) >= 2)
 			continue
 		}
+		tip := "" // set once: clearing it first closes an open tooltip
 		if k == "firmware" {
 			b.SetSensitive(online >= 1)
-			b.SetTooltipText("Compare with axis.com and update the firmware")
+			tip = "Compare with axis.com and update the firmware"
 		} else if k == "password" {
 			b.SetSensitive(usable)
 			b.SetVisible(len(sel) < 2)
 			switch {
 			case len(sel) == 1 && sel[0].Unlocked:
 				w.contents[k].SetLabel("Change password")
-				b.SetTooltipText("Change the password of a user")
+				tip = "Change the password of a user"
 			case len(sel) == 1 && !sel[0].CanCreateUser():
 				w.contents[k].SetLabel("Change password")
-				b.SetTooltipText("Log in first – then the password can be changed")
+				tip = "Log in first – then the password can be changed"
 			default:
 				w.contents[k].SetLabel("Set password")
-				b.SetTooltipText("Create the first administrator (factory state)")
+				tip = "Create the first administrator (factory state)"
 			}
 		} else {
 			b.SetSensitive(usable)
 			b.SetVisible(len(sel) < 2)
-			b.SetTooltipText("")
 			switch k {
 			case "reset":
-				b.SetTooltipText("Reset to factory defaults")
+				tip = "Reset to factory defaults"
 			case "preview":
-				b.SetTooltipText("Tries anonymous access; asks for login only if the camera requires it")
+				tip = "Tries anonymous access; asks for login only if the camera requires it"
 			case "browser":
-				b.SetTooltipText("Opens the web interface – log in there if required")
+				tip = "Opens the web interface – log in there if required"
 			case "identify":
-				b.SetTooltipText(fmt.Sprintf("Flashes the status LED for %d s (some models also play a sound)",
-					int(axis.IdentifyDuration/time.Second)))
+				tip = fmt.Sprintf("Flashes the status LED for %d s (some models also play a sound)",
+					int(axis.IdentifyDuration/time.Second))
 			}
 		}
 		if locked && !actionWithoutLogin(k) {
 			if k == "password" {
-				b.SetTooltipText("Log in required – then the password can be changed")
+				tip = "Log in required – then the password can be changed"
 			} else {
-				b.SetTooltipText("Log in required – click to log in")
+				tip = "Log in required – click to log in"
 			}
 		}
+		setTip(b, tip)
 	}
 	n := w.keys.NItems()
 	shown := uint(0)
