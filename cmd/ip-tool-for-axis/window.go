@@ -1209,16 +1209,39 @@ func (w *window) rescan() {
 // and see the entries that are currently monitored.
 func (w *window) onAddManual() {
 	dlg := newFormDialog("Manual cameras", "Add", 520)
-	entry := entryRow("Addresses, hostnames, URLs or ranges", "")
-	dlg.add(note("Adds cameras that discovery doesn't find – for example in another " +
-		"subnet, via hostname or IPv6. Entries may be IP addresses, hostnames, complete " +
+	entry := entryRow("Cameras", "")
+	entry.SetTooltipText("e.g. 192.168.0.10-20, camera.local")
+	dlg.add(boxedList(entry))
+	// one line under the field, the full syntax behind the help button (like the macOS app)
+	short := note("IP addresses, host names, URLs, ranges or CIDR prefixes – separated by " +
+		"commas or spaces.")
+	short.SetHExpand(true)
+	syntax := gtk.NewLabel("Adds cameras that discovery doesn't find – for example in another " +
+		"subnet, via host name or IPv6. Entries may be IP addresses, host names, complete " +
 		"http(s) URLs, CIDR prefixes (192.168.0.0/24), ranges (192.168.0.10-192.168.0.20, " +
 		"192.168.0.10-20) or wildcards (192.168.0.*). Separate several entries with comma, " +
 		"semicolon and/or spaces. Ping, offline detection and the VAPIX queries run exactly " +
 		"like for discovered devices. For a link-local IPv6 address append the interface, " +
-		"e.g. fe80::1234%eth0. Right-click a manually added camera in the list to stop " +
-		"monitoring it."))
-	dlg.add(boxedList(entry))
+		"e.g. fe80::1234%eth0.")
+	syntax.SetWrap(true)
+	syntax.SetMaxWidthChars(48)
+	syntax.SetXAlign(0)
+	for _, f := range []func(int){syntax.SetMarginTop, syntax.SetMarginBottom, syntax.SetMarginStart, syntax.SetMarginEnd} {
+		f(6)
+	}
+	pop := gtk.NewPopover()
+	pop.SetChild(syntax)
+	help := gtk.NewMenuButton()
+	help.SetIconName("help-about-symbolic")
+	help.SetTooltipText("Accepted formats")
+	help.AddCSSClass("flat")
+	help.AddCSSClass("circular")
+	help.SetVAlign(gtk.AlignStart)
+	help.SetPopover(pop)
+	hint := gtk.NewBox(gtk.OrientationHorizontal, 6)
+	hint.Append(short)
+	hint.Append(help)
+	dlg.add(hint)
 
 	lb := gtk.NewListBox()
 	lb.SetSelectionMode(gtk.SelectionNone)

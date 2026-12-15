@@ -47,8 +47,8 @@
   <releases>
     <release version="0.10.1" date="2026-12-15">
       <description>
-        <p>The firmware column is wide enough for the update hint, and the screenshot shows the
-          current device list.</p>
+        <p>The firmware column is wide enough for the update hint, the "Manual cameras" dialog is
+          shorter, and the screenshot shows the current device list.</p>
       </description>
     </release>
     <release version="0.10.0" date="2026-12-15">
