@@ -61,7 +61,7 @@ var columns = []column{
 	ipColumn:       {"IPv4 address", 140, 0, func(d *axis.Device) string { return d.IPv4() }, func(a, b *axis.Device) bool { return axis.IPLess(a.IPv4(), b.IPv4()) }},
 	ipv6Column:     {"IPv6 address", 0, 80, func(d *axis.Device) string { return d.PreferredIPv6() }, nil},
 	ifaceColumn:    {"Interface", 90, 0, func(d *axis.Device) string { return d.Iface }, nil},
-	firmwareColumn: {"Firmware", 110, 0, firmwareText, nil},
+	firmwareColumn: {"Firmware", 165, 0, firmwareText, nil},
 	pingColumn:     {"Ping", 105, 0, func(d *axis.Device) string { return d.PingText() }, nil},
 	connColumn:     {"Connection", 105, 0, func(d *axis.Device) string { return d.Connection() }, nil},
 	statusColumn:   {"Status", 0, 130, func(d *axis.Device) string { return d.Status() }, nil},
@@ -173,7 +173,11 @@ func newWindow(app *adw.Application) *window {
 		}
 		return false
 	})
-	w.checkAppUpdate(false)
+	if demoMode() {
+		w.fwCheck = false // demo: no network access
+	} else {
+		w.checkAppUpdate(false)
+	}
 	w.rescan()
 	return w
 }
@@ -1185,6 +1189,10 @@ func (w *window) rescan() {
 	w.spin = map[string]*gtk.Spinner{}
 	w.updateActions()
 
+	if demoMode() {
+		w.loadDemo()
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancelScan = cancel
 	w.disc = axis.Discover(ctx,

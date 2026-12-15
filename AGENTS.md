@@ -29,7 +29,7 @@ sudo make install    # to /usr
 make packages        # rpm/deb/arch into dist/ (needs nfpm)
 make flatpak         # Flatpak bundle into dist/
 ./build/ip-tool-for-axis-cli list -t 5
-IP_TOOL_FOR_AXIS_SCREENSHOT=$PWD/data/screenshots/main-window.png ./build/ip-tool-for-axis
+IP_TOOL_FOR_AXIS_DEMO=1 IP_TOOL_FOR_AXIS_SCREENSHOT=$PWD/data/screenshots/main-window.png ./build/ip-tool-for-axis
 
 reuse lint                  # licensing check (CI runs it too)
 ./scripts/release.sh X.Y.Z  # release (see "Release")
@@ -54,6 +54,11 @@ reuse lint                  # licensing check (CI runs it too)
   `appstreamcli validate --no-net data/*.metainfo.xml`.
 - The screenshot developer mode needs `GDK_BACKEND=x11 GSK_RENDERER=cairo` on some Wayland/GTK
   setups; otherwise the renderer may return no node. Use 1400×788 (16:9) for Flathub.
+  `IP_TOOL_FOR_AXIS_DEMO=1` (`demo.go`) shows made-up cameras instead of discovering, sends
+  nothing to the network – use it for every published screenshot (no real host names, serial
+  numbers or addresses). Run it with a scratch `XDG_CONFIG_HOME` so your settings don't leak in.
+  The metainfo screenshot URL points to the release tag: update it with every release that
+  changes the screenshot.
 - Go modules are vendored (`vendor/`); offline builds use `GOFLAGS=-mod=vendor GOPROXY=off`.
   Re-run `go mod vendor` when dependencies change.
 

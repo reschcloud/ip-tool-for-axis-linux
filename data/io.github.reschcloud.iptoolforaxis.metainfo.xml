@@ -26,8 +26,8 @@
   </description>
   <screenshots>
     <screenshot type="default">
-      <caption>Discovered cameras with status, IPv6 address and ping</caption>
-      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.9.0/data/screenshots/main-window.png</image>
+      <caption>Discovered cameras with links to their web interfaces, certificate lock and status</caption>
+      <image>https://raw.githubusercontent.com/reschcloud/ip-tool-for-axis-linux/v0.10.1/data/screenshots/main-window.png</image>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/reschcloud/ip-tool-for-axis-linux</url>
@@ -45,6 +45,12 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.1" date="2026-12-15">
+      <description>
+        <p>The firmware column is wide enough for the update hint, and the screenshot shows the
+          current device list.</p>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-12-15">
       <description>
         <p>Host names and addresses in the device list are links to the camera's web interface,
