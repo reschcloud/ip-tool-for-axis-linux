@@ -193,8 +193,18 @@ ACCC8E000002;10.0.0.21;camera-yard
 ## Configuration
 
 The app keeps its settings in `~/.config/ip-tool-for-axis/settings.json` (Flatpak:
-`~/.var/app/io.github.reschcloud.iptoolforaxis/config`); Menu → "Forget stored credentials"
-clears the in-memory logins. Passwords are never written to disk.
+`~/.var/app/io.github.reschcloud.iptoolforaxis/config`).
+
+**Where credentials are kept:**
+
+- **Camera logins (app):** in memory only, per camera, from a successful login until you quit
+  the app or choose Menu → "Forget stored credentials". They are never written to disk or to
+  a keyring, so you log in again after every start.
+- **Camera logins (`ip-tool-for-axis-cli`):** taken from `$AXIS_PASSWORD` or asked for on each
+  run; nothing is stored.
+- **My Axis (firmware downloads):** only the session cookie, never the password, in
+  `~/.config/ip-tool-for-axis/myaxis-session.json` (mode 0600) or the file named by
+  `$AXIS_MYAXIS_SESSION`, until it expires (about four weeks) or you sign out.
 
 | Setting | Default | Meaning |
 |---|---|---|
