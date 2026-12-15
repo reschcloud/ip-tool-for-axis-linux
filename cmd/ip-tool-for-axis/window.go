@@ -59,12 +59,21 @@ var columns = []column{
 	serialColumn:   {"Serial number", 125, 0, func(d *axis.Device) string { return d.Serial }, nil},
 	hostColumn:     {"Hostname", 0, 80, func(d *axis.Device) string { return d.Hostname }, nil},
 	ipColumn:       {"IPv4 address", 140, 0, func(d *axis.Device) string { return d.IPv4() }, func(a, b *axis.Device) bool { return axis.IPLess(a.IPv4(), b.IPv4()) }},
-	ipv6Column:     {"IPv6 address", 0, 80, func(d *axis.Device) string { return d.PreferredIPv6() }, nil},
+	ipv6Column:     {"IPv6 address", 0, 80, ipv6Text, nil},
 	ifaceColumn:    {"Interface", 90, 0, func(d *axis.Device) string { return d.Iface }, nil},
 	firmwareColumn: {"Firmware", 165, 0, firmwareText, nil},
 	pingColumn:     {"Ping", 105, 0, func(d *axis.Device) string { return d.PingText() }, nil},
 	connColumn:     {"Connection", 105, 0, func(d *axis.Device) string { return d.Connection() }, nil},
 	statusColumn:   {"Status", 0, 130, func(d *axis.Device) string { return d.Status() }, nil},
+}
+
+// ipv6Text: the usable IPv6 address, otherwise a link-local address the camera reports
+// that cannot be used through a router (shown dimmed, see renderLink).
+func ipv6Text(d *axis.Device) string {
+	if a := d.PreferredIPv6(); a != "" {
+		return a
+	}
+	return d.UnusableLinkLocal()
 }
 
 // Route symbols in the ping cell.
@@ -735,6 +744,7 @@ func (w *window) renderLink(ce *cell, idx int, d *axis.Device) {
 	url, copyOnly := d.WebLink(linkVia(idx))
 	link := l.Text() != "" && url != ""
 	setLink(l, link)
+	l.RemoveCSSClass("dim-label")
 	tip := ""
 	switch {
 	case !link:
@@ -747,6 +757,11 @@ func (w *window) renderLink(ce *cell, idx int, d *axis.Device) {
 	}
 	if idx == ipv6Column {
 		switch {
+		case d.UnusableLinkLocal() != "":
+			l.AddCSSClass("dim-label")
+			tip = "Link-local address reported by the camera. It only works within the " +
+				"camera's own network segment – this computer reaches the camera through a " +
+				"router, so it cannot use this address."
 		case d.PreferredIPv6() == "":
 			tip = "No IPv6 address known"
 		case len(d.IPv6) > 1:
@@ -1036,7 +1051,7 @@ func deviceMatches(d *axis.Device, query string) bool {
 			route = "remote"
 		}
 	}
-	for _, s := range []string{d.Model, d.Serial, d.Hostname, d.IP, d.IPv4(), d.PreferredIPv6(),
+	for _, s := range []string{d.Model, d.Serial, d.Hostname, d.IP, d.IPv4(), ipv6Text(d),
 		d.Iface, d.Firmware, d.Name, d.Status(), d.Connection(), route} {
 		if strings.Contains(strings.ToLower(s), q) {
 			return true

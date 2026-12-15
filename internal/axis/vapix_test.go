@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,7 +121,8 @@ func (f *fakeCamera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `{"data":{"system":{"hostname":{"useDhcpHostname":false,"staticHostname":"`+f.hostname+`"},
 			  "resolver":{"useDhcpResolverInfo":true,"nameServers":["10.0.0.1"]}},
 			  "devices":[{"name":"eth0","IPv4":{"configurationMode":"static","staticDefaultRouter":"10.0.0.1",
-			  "staticAddressConfigurations":[{"address":"10.0.0.50","prefixLength":24}]}}]}}`)
+			  "staticAddressConfigurations":[{"address":"10.0.0.50","prefixLength":24}]},
+			  "IPv6":{"addresses":[{"address":"fe80::accc:8eff:fe00:1","prefixLength":64},{"address":"::1"}]}}]}}`)
 			return
 		}
 		io.WriteString(w, `{"data":{}}`)
@@ -328,7 +330,8 @@ func TestWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DHCP || cfg.Address != "10.0.0.50" || cfg.Prefix != 24 || cfg.Hostname != "cam1" || !cfg.DNSFromDHCP {
+	if cfg.DHCP || cfg.Address != "10.0.0.50" || cfg.Prefix != 24 || cfg.Hostname != "cam1" || !cfg.DNSFromDHCP ||
+		!slices.Equal(cfg.IPv6Addresses, []string{"fe80::accc:8eff:fe00:1"}) {
 		t.Fatalf("GetNetwork = %+v", cfg)
 	}
 	cfg.Address = "10.0.0.60"
@@ -395,15 +398,26 @@ func TestValidate(t *testing.T) {
 		{Address: "10.0.0.300", Prefix: 24, HostnameFromDHCP: true},
 		{Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.1.1", HostnameFromDHCP: true},
 		{DHCP: true, HostnameFromDHCP: false},
+		{DHCP: true, Hostname: "cam-garden.example.com"},
+		{DHCP: true, Hostname: "cam 1"},
+		{DHCP: true, Hostname: strings.Repeat("a", 64)},
 	}
 	for _, c := range bad {
 		if c.Validate() == nil {
 			t.Errorf("expected error for %+v", c)
 		}
 	}
-	ok := NetworkConfig{Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.0.1", HostnameFromDHCP: true}
-	if err := ok.Validate(); err != nil {
-		t.Error(err)
+	for _, ok := range []NetworkConfig{
+		{Address: "10.0.0.5", Prefix: 24, Gateway: "10.0.0.1", HostnameFromDHCP: true},
+		{DHCP: true, Hostname: "Cam-Garden-2"},
+	} {
+		if err := ok.Validate(); err != nil {
+			t.Error(err)
+		}
+	}
+	err := (&NetworkConfig{DHCP: true, Hostname: "cam-garden.example.com"}).Validate()
+	if err == nil || !strings.Contains(err.Error(), `"cam-garden"`) {
+		t.Errorf("domain hint missing: %v", err)
 	}
 }
 

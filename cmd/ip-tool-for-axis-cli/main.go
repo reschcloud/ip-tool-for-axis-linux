@@ -695,6 +695,9 @@ func prepareFirmware(ctx context.Context, cat *axis.FirmwareCatalog, ip, user st
 	if target == nil {
 		return nil, errors.New("no matching newer version")
 	}
+	for _, n := range axis.UpgradeNotes(cur, target) {
+		fmt.Printf("Note: %s\n  %s\n  Details: %s\n", n.Title, n.Text, n.URL)
+	}
 	f, err := cat.File(ctx, p, target)
 	if err != nil {
 		return nil, err

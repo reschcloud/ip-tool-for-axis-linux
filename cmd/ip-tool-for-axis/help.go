@@ -76,7 +76,9 @@ func helpTopics() []helpTopic {
 				"exactly this address. Browsers cannot open a link-local IPv6 address (fe80::…) " +
 				"directly: the URL including the interface is copied instead, to paste into the " +
 				"browser. Right-click › Open website via IPv6 forwards it through a local port " +
-				"instead."},
+				"instead. A dimmed fe80::… address is one the camera reports after login while " +
+				"it is reached through a router: link-local addresses are not routed, so it is " +
+				"shown for information only."},
 			{"Firmware", "An arrow and a version number mean axis.com offers newer firmware for " +
 				"this model."},
 			{"Ping", "Response time of the ping every 2 seconds; “no reply” means the device " +
@@ -125,7 +127,13 @@ func helpTopics() []helpTopic {
 		{id: "firmware", group: "Topics", title: "Firmware", icon: "software-update-available-symbolic", items: []helpItem{
 			{"Firmware", "Compares the firmware of the selected devices with axis.com and " +
 				"updates them, with a download from axis.com (requires signing in to My Axis) or " +
-				"a local file. Optionally resets the settings afterwards."},
+				"a local file. Optionally resets the settings afterwards. A green check mark " +
+				"means the device answers again with the new firmware; after a factory reset " +
+				"the app does not wait for it."},
+			{"AXIS OS 12 and 13", "When a chosen version moves a device to AXIS OS 12 or 13, " +
+				"or skips an LTS version Axis requires on the way, “Before updating” lists " +
+				"Axis's cautions (apps, removed protocols, HTTPS only) with a link to the " +
+				"details on help.axis.com. Check them before starting the update."},
 		}},
 		{id: "batch", group: "Topics", title: "Configure multiple", icon: "view-list-bullet-symbolic", items: []helpItem{
 			{"Configure multiple", "For two or more selected devices: initial password, power " +

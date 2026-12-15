@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -130,9 +131,18 @@ type fwRow struct {
 	items   *gtk.StringList
 	login   *gtk.Button
 	bar     *gtk.ProgressBar
+	done    *gtk.Image // green check: updated and answering again
 	info    *fwInfo
 	hasFile bool // last item is the local file
 	running bool
+}
+
+// status sets the row's subtitle: model first, then the state (the title is the name only).
+func (r *fwRow) status(text string) {
+	if r.d.Model != "" {
+		text = r.d.Model + " · " + text
+	}
+	r.row.SetSubtitle(text)
 }
 
 // target: 0 = don't update, 1…n = choice, n+1 = local file
@@ -152,6 +162,7 @@ type fwDialog struct {
 	factory *adw.ComboRow
 	file    string
 	fileRow *adw.ActionRow
+	notes   *gtk.Box // Axis's cautions for the chosen versions (AXIS OS 12/13, LTS path)
 	session axis.MyAxisSession
 	signed  bool
 	ctx     context.Context
@@ -202,13 +213,20 @@ func (w *window) onFirmware() {
 	for _, d := range devs {
 		r := &fwRow{d: d, key: d.Key()}
 		r.row = adw.NewActionRow()
-		r.row.SetTitle(label(d) + " – " + d.Model)
-		r.row.SetSubtitle("Installed " + dashIfEmpty(d.Firmware) + " · checking …")
+		r.row.SetTitle(label(d))
+		r.row.SetTitleLines(1) // long host names are ellipsized instead of wrapping
+		r.status("Installed " + dashIfEmpty(d.Firmware) + " · checking …")
 		r.bar = gtk.NewProgressBar()
 		r.bar.SetVAlign(gtk.AlignCenter)
 		r.bar.SetSizeRequest(160, -1)
 		r.bar.SetVisible(false)
 		r.row.AddSuffix(r.bar)
+		r.done = gtk.NewImageFromIconName("object-select-symbolic")
+		r.done.AddCSSClass("success")
+		r.done.SetVAlign(gtk.AlignCenter)
+		r.done.SetTooltipText("Updated – the device answers again")
+		r.done.SetVisible(false)
+		r.row.AddSuffix(r.done)
 		r.login = gtk.NewButtonWithLabel("Log in …")
 		r.login.SetVAlign(gtk.AlignCenter)
 		r.login.SetVisible(false)
@@ -218,6 +236,9 @@ func (w *window) onFirmware() {
 		f.rows = append(f.rows, r)
 	}
 	f.dlg.add(list)
+	f.notes = gtk.NewBox(gtk.OrientationVertical, 12)
+	f.notes.SetVisible(false)
+	f.dlg.add(f.notes)
 
 	f.dlg.add(heading("Options"))
 	f.factory = comboRow("Settings after the update", "Keep all settings",
@@ -318,7 +339,7 @@ func (f *fwDialog) chooseFile() {
 }
 
 func (f *fwDialog) needLogin(r *fwRow, msg string) {
-	r.row.SetSubtitle("Installed " + dashIfEmpty(r.d.Firmware) + " · " + msg)
+	r.status("Installed " + dashIfEmpty(r.d.Firmware) + " · " + msg)
 	r.login.SetVisible(true)
 }
 
@@ -351,7 +372,7 @@ func (f *fwDialog) loadRow(r *fwRow) {
 				f.w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP,
 					Port: dev.Port, Online: dev.Online, NeedsSetup: &yes})
 			}
-			r.row.SetSubtitle("No password set – create one first")
+			r.status("No password set – create one first")
 			return
 		}
 		if errors.Is(err, axis.ErrAuth) {
@@ -359,7 +380,7 @@ func (f *fwDialog) loadRow(r *fwRow) {
 			f.needLogin(r, err.Error())
 			return
 		}
-		r.row.SetSubtitle("Installed " + dashIfEmpty(r.d.Firmware) + " · " + err.Error())
+		r.status("Installed " + dashIfEmpty(r.d.Firmware) + " · " + err.Error())
 	})
 }
 
@@ -381,7 +402,7 @@ func (f *fwDialog) showInfo(r *fwRow, fi fwInfo) {
 		}
 		sub += " · newer: " + fi.choices[0].Version.String()
 	}
-	r.row.SetSubtitle(sub)
+	r.status(sub)
 	f.fillChoices(r)
 	if len(fi.choices) > 0 {
 		r.dd.SetSelected(1) // the first suggestion (current track if newer)
@@ -410,6 +431,7 @@ func (f *fwDialog) fillChoices(r *fwRow) {
 		r.dd.SetSelected(sel)
 	}
 	r.dd.NotifyProperty("selected", f.updateApply)
+	r.dd.SetVisible(!r.running) // a file chosen during an update must not bring it back
 	r.row.AddSuffix(r.dd)
 }
 
@@ -421,12 +443,66 @@ func (f *fwDialog) updateApply() {
 		}
 	}
 	f.dlg.apply.SetSensitive(n > 0 && f.running == 0)
+	f.updateNotes()
 	switch n {
 	case 0, 1:
 		f.dlg.apply.SetLabel("Update")
 	default:
 		f.dlg.apply.SetLabel(fmt.Sprintf("Update %d devices", n))
 	}
+}
+
+// updateNotes shows Axis's cautions for the versions chosen in the device rows, each with
+// the devices it concerns and a link to the details on help.axis.com.
+func (f *fwDialog) updateNotes() {
+	type entry struct {
+		note axis.UpgradeNote
+		devs []string
+	}
+	var notes []*entry
+	for _, r := range f.rows {
+		t := r.target()
+		if t < 1 || t > len(r.info.choices) || r.running {
+			continue // not updating, local file (version unknown) or already running
+		}
+		cur, ok := axis.ParseFWVersion(r.info.firmware)
+		if !ok {
+			continue
+		}
+		for _, n := range axis.UpgradeNotes(cur, r.info.choices[t-1].Version) {
+			i := slices.IndexFunc(notes, func(e *entry) bool { return e.note.Title == n.Title })
+			if i < 0 {
+				notes = append(notes, &entry{note: n})
+				i = len(notes) - 1
+			}
+			notes[i].devs = append(notes[i].devs, label(r.d))
+		}
+	}
+	for c := f.notes.FirstChild(); c != nil; c = f.notes.FirstChild() {
+		f.notes.Remove(c)
+	}
+	f.notes.SetVisible(len(notes) > 0)
+	if len(notes) == 0 {
+		return
+	}
+	list := boxedList()
+	for _, e := range notes {
+		row := adw.NewActionRow()
+		row.SetTitle(e.note.Title)
+		row.SetSubtitle(e.note.Text + "\nConcerns: " + strings.Join(e.devs, ", "))
+		row.SetUseMarkup(false) // device names are plain text
+		row.SetSubtitleLines(0)
+		icon := gtk.NewImageFromIconName("dialog-warning-symbolic")
+		icon.AddCSSClass("warning")
+		row.AddPrefix(icon)
+		link := gtk.NewLinkButtonWithLabel(e.note.URL, "Axis notes")
+		link.SetVAlign(gtk.AlignCenter)
+		link.SetTooltipText("Opens " + e.note.URL)
+		row.AddSuffix(link)
+		list.Append(row)
+	}
+	f.notes.Append(heading("Before updating"))
+	f.notes.Append(list)
 }
 
 func (f *fwDialog) factoryMode() string {
@@ -497,7 +573,8 @@ func (f *fwDialog) run(r *fwRow) {
 	old, product := r.info.firmware, r.info.product
 	r.running = true
 	f.running++
-	r.dd.SetSensitive(false)
+	r.dd.SetVisible(false) // the progress bar takes its place: both side by side squeeze the title
+	r.done.SetVisible(false)
 	r.bar.SetVisible(true)
 	r.bar.SetFraction(0)
 
@@ -506,7 +583,7 @@ func (f *fwDialog) run(r *fwRow) {
 			if f.ctx.Err() != nil {
 				return
 			}
-			r.row.SetSubtitle(text)
+			r.status(text)
 			if frac >= 0 {
 				r.bar.SetFraction(frac)
 			} else {
@@ -522,6 +599,7 @@ func (f *fwDialog) run(r *fwRow) {
 			}
 		}
 	}
+	back := false // the device answers again with the new firmware
 	go func() {
 		err := func() error {
 			path := file
@@ -576,18 +654,20 @@ func (f *fwDialog) run(r *fwRow) {
 				return err
 			}
 			set("Updated to "+newVer, 1)
+			back = true
 			return nil
 		}()
+		answered := back // read here, in the goroutine that wrote it
 		glib.IdleAdd(func() {
 			if f.ctx.Err() != nil {
 				return
 			}
 			r.running = false
 			f.running--
-			r.dd.SetSensitive(true)
 			if err != nil {
 				r.bar.SetVisible(false)
-				r.row.SetSubtitle("Failed: " + err.Error())
+				r.dd.SetVisible(true)
+				r.status("Failed: " + err.Error())
 				if errors.Is(err, axis.ErrMyAxisLogin) {
 					axis.ForgetMyAxisSession()
 					f.signed = false
@@ -599,7 +679,10 @@ func (f *fwDialog) run(r *fwRow) {
 			} else {
 				r.bar.SetFraction(1)
 				r.dd.SetSelected(0)
-				r.dd.SetSensitive(false)
+				if answered {
+					r.bar.SetVisible(false)
+					r.done.SetVisible(true)
+				}
 			}
 			delete(f.w.infoAt, r.key) // read the new firmware into the list
 			f.w.refreshInfo(r.key)

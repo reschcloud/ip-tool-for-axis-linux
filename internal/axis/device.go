@@ -34,6 +34,8 @@ type Device struct {
 	IPv6             []string // all known IPv6 addresses (without zone); display: PreferredIPv6
 	IPv6Other        []string // updates only: IPv6 addresses from mDNS/DNS/manual
 	IPv6Neighbor     []string // updates only: last complete neighbor-table list
+	IPv6Reported     []string // IPv6 addresses the device reports itself (login); display only, never dialed
+	IPv6ReportedSet  bool     // updates only: IPv6Reported is the complete current list
 	Iface            string   // network interface the device was discovered on
 	Name             string
 	Hostname         string // from mDNS (without ".local") or – if HostnameSet – read/set on the device
@@ -180,6 +182,9 @@ func (d *Device) Merge(u Device) {
 		}
 	}
 	d.IPv6 = mergeIPv6(d.IPv6Other, d.IPv6Neighbor)
+	if u.IPv6ReportedSet {
+		d.IPv6Reported = slices.Clone(u.IPv6Reported)
+	}
 	if u.LastSeen.After(d.LastSeen) {
 		d.LastSeen = u.LastSeen
 	}
@@ -446,6 +451,21 @@ func (d Device) Endpoints() []string {
 
 // PreferredIPv6 is the IPv6 address to display (see PickIPv6).
 func (d Device) PreferredIPv6() string { return PickIPv6(d.IPv6, d.Serial) }
+
+// UnusableLinkLocal returns the link-local IPv6 address the device reports for itself when
+// this computer reaches the device only through a router and knows no other IPv6 address:
+// link-local addresses are not routed, so it is shown for information only.
+func (d Device) UnusableLinkLocal() string {
+	if d.PreferredIPv6() != "" || !d.RemoteIPv4Known || !d.RemoteIPv4 {
+		return ""
+	}
+	for _, a := range d.IPv6Reported {
+		if IsIPv6LinkLocal(a) {
+			return a
+		}
+	}
+	return ""
+}
 
 // IPv6Endpoint: target for connections via IPv6, with zone for link-local ("fe80::…%eth0").
 func (d Device) IPv6Endpoint() string {

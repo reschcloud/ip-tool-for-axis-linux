@@ -644,6 +644,7 @@ type NetworkConfig struct {
 	DNS              []string
 	DeviceName       string
 	IPv6             *bool // IPv6 enabled; nil = firmware doesn't offer the setting
+	IPv6Addresses    []string // read only: IPv6 addresses the device reports for itself (without zone)
 	Legacy           bool  // device only knows param.cgi
 }
 
@@ -667,13 +668,32 @@ func (n *NetworkConfig) Validate() error {
 			}
 		}
 	}
-	if !n.HostnameFromDHCP && n.Hostname == "" {
-		return errors.New("hostname missing")
+	if !n.HostnameFromDHCP {
+		if err := checkHostname(n.Hostname); err != nil {
+			return err
+		}
 	}
 	for _, d := range n.DNS {
 		if a, err := netip.ParseAddr(d); err != nil || !a.Is4() {
 			return fmt.Errorf("invalid DNS server %q", d)
 		}
+	}
+	return nil
+}
+
+// checkHostname explains what is wrong with a static hostname. Axis cameras take a single
+// name without a domain; the domain comes from DHCP or the DNS search list.
+func checkHostname(h string) error {
+	switch {
+	case h == "":
+		return errors.New("enter a hostname")
+	case strings.Contains(h, "."):
+		short, _, _ := strings.Cut(h, ".")
+		return fmt.Errorf("enter the hostname without the domain, e.g. %q – the camera only takes a single name", short)
+	case len(h) > 63:
+		return errors.New("the hostname is too long (max. 63 characters)")
+	case strings.ContainsAny(h, " /:@"):
+		return fmt.Errorf("hostname %q contains characters that are not allowed – use letters, digits and \"-\"", h)
 	}
 	return nil
 }
@@ -733,6 +753,11 @@ func (c *Client) GetNetwork(ctx context.Context) (NetworkConfig, error) {
 					PrefixLength int    `json:"prefixLength"`
 				} `json:"addresses"`
 			} `json:"IPv4"`
+			IPv6 struct {
+				Addresses []struct {
+					Address string `json:"address"`
+				} `json:"addresses"`
+			} `json:"IPv6"`
 		} `json:"devices"`
 	}
 	err := c.jsonCall(ctx, "network_settings.cgi", "getNetworkInfo", nil, true, &d)
@@ -764,6 +789,12 @@ func (c *Client) GetNetwork(ctx context.Context) (NetworkConfig, error) {
 		cfg.Gateway = v4.StaticDefaultRouter
 		if cfg.Gateway == "" {
 			cfg.Gateway = v4.DefaultRouter
+		}
+		for _, a := range dev.IPv6.Addresses {
+			s, _, _ := strings.Cut(a.Address, "/")
+			if ip, err := netip.ParseAddr(s); err == nil && ip.Is6() && !ip.Is4In6() && !ip.IsLoopback() {
+				cfg.IPv6Addresses = append(cfg.IPv6Addresses, ip.WithZone("").String())
+			}
 		}
 	}
 	h := d.System.Hostname
@@ -821,7 +852,7 @@ func (c *Client) SetNetwork(ctx context.Context, cfg NetworkConfig) error {
 func (c *Client) setHostname(ctx context.Context, cfg NetworkConfig) error {
 	err := c.jsonCall(ctx, "network_settings.cgi", "setHostnameConfiguration", map[string]any{
 		"useDhcpHostname": cfg.HostnameFromDHCP, "staticHostname": cfg.Hostname}, true, nil)
-	if err == nil && c.hostnameApplied(ctx, cfg) {
+	if err == nil && c.checkHostnameApplied(ctx, cfg) == nil {
 		return nil
 	}
 	if errors.Is(err, ErrAuth) {
@@ -833,19 +864,23 @@ func (c *Client) setHostname(ctx context.Context, cfg NetworkConfig) error {
 		}
 		return fmt.Errorf("hostname: %w", perr)
 	}
-	if !c.hostnameApplied(ctx, cfg) {
-		return fmt.Errorf("device did not apply the hostname %q", cfg.Hostname)
-	}
-	return nil
+	return c.checkHostnameApplied(ctx, cfg)
 }
 
-// hostnameApplied reads the hostname back (unreadable = treat as applied).
-func (c *Client) hostnameApplied(ctx context.Context, cfg NetworkConfig) bool {
+// checkHostnameApplied reads the hostname back (unreadable = treat as applied) and says what
+// the camera kept when it differs.
+func (c *Client) checkHostnameApplied(ctx context.Context, cfg NetworkConfig) error {
 	if cfg.HostnameFromDHCP {
-		return true
+		return nil
 	}
 	got, err := c.GetNetwork(ctx)
-	return err != nil || strings.EqualFold(got.Hostname, cfg.Hostname)
+	if err != nil || strings.EqualFold(got.Hostname, cfg.Hostname) {
+		return nil
+	}
+	if got.Hostname == "" {
+		return fmt.Errorf("the camera did not accept the hostname %q", cfg.Hostname)
+	}
+	return fmt.Errorf("the camera did not accept the hostname %q and kept %q", cfg.Hostname, got.Hostname)
 }
 
 func (c *Client) setHostnameParam(ctx context.Context, cfg NetworkConfig) error {
@@ -943,8 +978,8 @@ func (c *Client) setNetworkLegacy(ctx context.Context, cfg NetworkConfig) error 
 	if err := c.setHostnameParam(ctx, cfg); err != nil {
 		return fmt.Errorf("hostname: %w", err)
 	}
-	if !c.hostnameApplied(ctx, cfg) {
-		return fmt.Errorf("device did not apply the hostname %q", cfg.Hostname)
+	if err := c.checkHostnameApplied(ctx, cfg); err != nil {
+		return err
 	}
 	if cfg.IPv6 != nil {
 		if err := c.setIPv6(ctx, *cfg.IPv6); err != nil {

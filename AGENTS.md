@@ -198,7 +198,10 @@ shows the hint. See ADR 0012.
   (current track: LTS stays on major.minor; latest LTS/latest). Download requires the
   `axis_connect_session_sid` cookie (else 302 to login); SHA-256 checked; cache by hash.
   `firmwaremanagement.cgi` 1.0 `status`/`upgrade` (multipart json+file, streamed; status call
-  primes digest); `WaitForUpgrade` polls BasicInfo. The GUI embeds the My Axis sign-in with
+  primes digest); `WaitForUpgrade` polls BasicInfo. `UpgradeNotes` (`upgradenotes.go`) summarises Axis's cautions
+  for upgrades into AXIS OS 12/13 and skipped LTS steps (enforced from 12.6.85) with links to
+  help.axis.com/en-us/axis-os; the GUI shows them under "Before updating", the CLI prints them.
+  Add a note there for every new major version. The GUI embeds the My Axis sign-in with
   WebKitGTK 6.0 via dlopen (optional; packages only recommend it); CLI uses the same session.
 - **ARP/ping IP assignment** was removed on 2026-11-17 (helper, D-Bus service, polkit,
   `internal/arpping`, old `axisctl assign`). Re-implement if needed.
@@ -220,7 +223,10 @@ menu, `showInterface` setting). The route symbol sits at the right of the Ping c
 via router, warning triangle = "Different subnet", own tooltip). Hostname, IPv4 and IPv6 are
 links (single click on the text, second click of a double-click ignored; link-local IPv6 copies
 the URL with `%25`-encoded zone instead of opening it); a row double-click/Enter opens the network
-settings. Clickable statuses look like links; on a selected row links use the normal foreground
+settings. After login the camera's own IPv6 list (`getNetworkInfo`) is kept in
+`Device.IPv6Reported` – display only, never dialed; for a routed camera without another IPv6
+address the IPv6 cell shows its link-local address dimmed (`UnusableLinkLocal`), not as a link,
+with a tooltip that link-local is not routed. Clickable statuses look like links; on a selected row links use the normal foreground
 with an underline. "M" in the Status cell marks manually added cameras. Connection: green lock =
 certificate valid for the host name, grey = otherwise, red open lock = HTTP (ADR 0015).
 

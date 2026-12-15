@@ -86,6 +86,19 @@ func (d *formDialog) toast(msg string) {
 	d.toasts.AddToast(t)
 }
 
+// alert shows a message that may be too long for a toast (a toast cuts it off).
+func (d *formDialog) alert(heading, msg string) {
+	if msg != "" {
+		msg = strings.ToUpper(msg[:1]) + msg[1:]
+		if !strings.HasSuffix(msg, ".") {
+			msg += "."
+		}
+	}
+	a := adw.NewAlertDialog(heading, msg)
+	a.AddResponse("ok", "OK")
+	a.Present(d)
+}
+
 func boxedList(rows ...gtk.Widgetter) *gtk.ListBox {
 	lb := gtk.NewListBox()
 	lb.SetSelectionMode(gtk.SelectionNone)
@@ -440,8 +453,11 @@ func loginInfo(ctx context.Context, c *axis.Client) (axis.Device, error) {
 	}
 	out := axis.Device{Model: info.Model, Firmware: info.Firmware, Serial: info.Serial,
 		Unlocked: true, Online: true}
-	if n, err := c.GetNetwork(ctx); err == nil && n.Hostname != "" {
-		out.Hostname, out.HostnameSet = strings.ToLower(n.Hostname), true
+	if n, err := c.GetNetwork(ctx); err == nil {
+		if n.Hostname != "" {
+			out.Hostname, out.HostnameSet = strings.ToLower(n.Hostname), true
+		}
+		out.IPv6Reported, out.IPv6ReportedSet = n.IPv6Addresses, true
 	}
 	return out, nil
 }
@@ -703,7 +719,7 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 			}
 		}
 		if err := n.Validate(); err != nil {
-			dlg.toast(err.Error())
+			dlg.alert("Check the settings", err.Error())
 			return
 		}
 		creds := w.creds[key]
@@ -731,7 +747,7 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 			}
 		}, func(err error) {
 			dlg.busy(false)
-			dlg.toast(err.Error())
+			dlg.alert("Network settings not saved", err.Error())
 		})
 	})
 	dlg.Present(w)

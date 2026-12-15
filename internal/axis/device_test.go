@@ -160,3 +160,29 @@ func TestCanCreateUser(t *testing.T) {
 		}
 	}
 }
+
+// A link-local address the camera reports is only shown when the camera is routed and no
+// usable IPv6 address is known; it never becomes a connection target.
+func TestUnusableLinkLocal(t *testing.T) {
+	d := Device{Serial: "ACCC8E000001", IP: "10.1.2.3"}
+	d.Merge(Device{IPv6Reported: []string{"2001:db8::5", "fe80::accc:8eff:fe00:1"}, IPv6ReportedSet: true})
+	if got := d.UnusableLinkLocal(); got != "" {
+		t.Fatalf("route unknown: %q", got)
+	}
+	d.Merge(Device{RemoteIPv4: true, RemoteIPv4Known: true})
+	if got := d.UnusableLinkLocal(); got != "fe80::accc:8eff:fe00:1" {
+		t.Fatalf("routed: %q", got)
+	}
+	if len(d.IPv6) != 0 || d.IPv6Endpoint() != "" {
+		t.Fatalf("reported address must not be dialed: %v", d.IPv6)
+	}
+	d.Merge(Device{IPv6: []string{"2001:db8::7"}})
+	if got := d.UnusableLinkLocal(); got != "" {
+		t.Fatalf("usable IPv6 known: %q", got)
+	}
+	l := Device{Serial: "ACCC8E000002", IP: "10.0.0.9", RemoteIPv4Known: true}
+	l.Merge(Device{IPv6Reported: []string{"fe80::1"}, IPv6ReportedSet: true})
+	if got := l.UnusableLinkLocal(); got != "" {
+		t.Fatalf("local camera: %q", got)
+	}
+}
