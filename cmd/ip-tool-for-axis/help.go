@@ -98,6 +98,11 @@ func helpTopics() []helpTopic {
 				"or No HTTPS. A status in link color can be clicked: it opens the login, the " +
 				"initial password or the command for a different subnet. “M” marks manually " +
 				"added cameras."},
+			{"No VAPIX response", "The device answers, but not with the Axis interfaces " +
+				"the app uses: it is not an Axis device, something sits in front of it, or its " +
+				"firmware is too old. Firmware without the newer JSON interfaces (for example " +
+				"5.x) shows “Not logged in” instead and is read via param.cgi after login. " +
+				"Hover over the status for details."},
 			{"Different subnet", subnetHelpText},
 			{"Wrong password", "The user name or password was rejected, or the user is not an " +
 				"administrator. Click the status to log in again."},

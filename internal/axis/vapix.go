@@ -484,7 +484,9 @@ func (c *Client) BasicInfo(ctx context.Context) (Device, error) {
 	if errors.Is(err, ErrAuth) && c.user != "" {
 		err = c.jsonCall(ctx, "basicdeviceinfo.cgi", "getAllProperties", nil, true, &out)
 	}
-	if errors.Is(err, ErrNotSupported) && c.user != "" {
+	if errors.Is(err, ErrNotSupported) {
+		// Firmware before basicdeviceinfo.cgi (5.x–8.x): param.cgi. Without a login it
+		// usually answers 401, which still proves a VAPIX device that needs a login.
 		return c.basicInfoLegacy(ctx)
 	}
 	if err != nil {

@@ -159,6 +159,9 @@ shows the hint. See ADR 0012.
   P3225-VE Mk II (9.80.49) rejects `systemready.cgi` without `"context"` ("Invalid POST data");
   `jsonCall` always sends it. This firmware also locks `basicdeviceinfo.cgi`/`apidiscovery.cgi` in
   factory state, so the model may come from mDNS until login.
+- **Firmware 5.x–8.x without `basicdeviceinfo.cgi`**: `BasicInfo` falls back to `param.cgi`
+  even without a login; its 401 proves a VAPIX device (status "Not logged in", not "No VAPIX
+  response"). Not tested on a real 5.x camera.
 - **Locked device info**: some firmware answers `basicdeviceinfo.cgi` only with login (401). The
   GUI loads firmware/model via `refreshInfo()` once credentials are known.
 - **Commissioning** (`setup.go`, `ApplyInitialSetup`): power line frequency

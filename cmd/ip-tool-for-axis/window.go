@@ -940,7 +940,12 @@ func (w *window) renderStatus(key string, ce *cell, d *axis.Device) {
 	case d.Status() == axis.StatusNoVAPIX:
 		l.AddCSSClass("warning")
 		l.SetText("⚠ " + axis.StatusNoVAPIX)
-		l.SetTooltipText("The device answers, but not with the Axis VAPIX API.")
+		l.SetTooltipText("The device answers, but none of the Axis VAPIX interfaces this app " +
+			"uses (basicdeviceinfo.cgi, systemready.cgi, param.cgi, pwdgrp.cgi).\n\n" +
+			"Possible causes: not an Axis device, a web server or proxy in front of it, or " +
+			"very old firmware (5.x and older) that the app cannot query. Opening the web " +
+			"interface shows which one it is; update very old firmware with the AXIS Device " +
+			"Manager or the camera's web interface.")
 	case d.AuthFailed:
 		setLink(l, true)
 		l.SetText("🔑 " + axis.StatusAuthFailed)
