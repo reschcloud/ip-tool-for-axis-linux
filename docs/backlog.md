@@ -9,7 +9,7 @@ go into an ADR.
 - [ ] Live view, PTZ and optics on more models (so far tested via the fake camera and partly
       via CLI on a P3225-VE Mk II).
 - [ ] SSDP discovery against many real devices; more AXIS OS 12 and 9.x devices in general.
-- [ ] GUI offline transitions and IPv6 double-click.
+- [ ] GUI offline transitions, the link-local IPv6 copy link and a green certificate lock with a CA-signed camera certificate.
 - [ ] My Axis sign-in with a real account.
 - [ ] Identify on real cameras: `findmydevice.cgi` (AXIS OS 11/12) and the `ledcontrol`
       fallback on 9.x (P3225-VE Mk II); check the `getleds.cgi` response format.

@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
+	"github.com/diamondburned/gotk4/pkg/cairo"
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
@@ -31,36 +32,58 @@ type glibVariant = glib.Variant
 func ui(f func()) { glib.IdleAdd(func() { f() }) }
 
 type column struct {
-	title  string
-	expand bool
-	text   func(*axis.Device) string
-	less   func(a, b *axis.Device) bool
+	title string
+	// width is the fixed width in pixels; 0 = flexible: the column shares the window width
+	// that is left over, but not below min. The table never scrolls horizontally.
+	width, min int
+	text       func(*axis.Device) string
+	less       func(a, b *axis.Device) bool
 }
+
+// column indices
+const (
+	modelColumn = iota
+	serialColumn
+	hostColumn
+	ipColumn
+	ipv6Column
+	ifaceColumn
+	firmwareColumn
+	pingColumn
+	connColumn
+	statusColumn
+)
 
 var columns = []column{
-	{"Model", true, func(d *axis.Device) string { return d.Model }, nil},
-	{"Serial number", false, func(d *axis.Device) string { return d.Serial }, nil},
-	{"Hostname", false, func(d *axis.Device) string { return d.Hostname }, nil},
-	{"IPv4 address", false, func(d *axis.Device) string { return d.IPv4() }, func(a, b *axis.Device) bool { return axis.IPLess(a.IPv4(), b.IPv4()) }},
-	{"IPv6 address", false, func(d *axis.Device) string { return d.PreferredIPv6() }, nil},
-	{"Interface", false, func(d *axis.Device) string { return d.Iface }, nil},
-	{"Firmware", false, firmwareText, nil},
-	{"Route", false, remoteText, nil},
-	{"Ping", false, func(d *axis.Device) string { return d.PingText() }, nil},
-	{"Connection", false, func(d *axis.Device) string { return d.Connection() }, nil},
-	{"Status", false, func(d *axis.Device) string { return d.Status() }, nil},
+	modelColumn:    {"Model", 0, 50, func(d *axis.Device) string { return d.Model }, nil},
+	serialColumn:   {"Serial number", 125, 0, func(d *axis.Device) string { return d.Serial }, nil},
+	hostColumn:     {"Hostname", 0, 80, func(d *axis.Device) string { return d.Hostname }, nil},
+	ipColumn:       {"IPv4 address", 140, 0, func(d *axis.Device) string { return d.IPv4() }, func(a, b *axis.Device) bool { return axis.IPLess(a.IPv4(), b.IPv4()) }},
+	ipv6Column:     {"IPv6 address", 0, 80, func(d *axis.Device) string { return d.PreferredIPv6() }, nil},
+	ifaceColumn:    {"Interface", 90, 0, func(d *axis.Device) string { return d.Iface }, nil},
+	firmwareColumn: {"Firmware", 110, 0, firmwareText, nil},
+	pingColumn:     {"Ping", 105, 0, func(d *axis.Device) string { return d.PingText() }, nil},
+	connColumn:     {"Connection", 105, 0, func(d *axis.Device) string { return d.Connection() }, nil},
+	statusColumn:   {"Status", 0, 130, func(d *axis.Device) string { return d.Status() }, nil},
 }
 
-// remoteText marks devices outside the directly attached networks (traffic via router).
-// A device in a foreign subnet on the same link is not routed at all – it is unreachable.
-func remoteText(d *axis.Device) string {
+// Route symbols in the ping cell.
+const (
+	routeLocal   = ""
+	routeRouter  = "router"  // reached through a router (another subnet)
+	routeNoRoute = "noroute" // on this link, but in a subnet this computer has no address in
+)
+
+// routeOf classifies the route to the device. A device in a foreign subnet on the same link
+// is not routed at all – it is unreachable.
+func routeOf(d *axis.Device) string {
 	if d.Status() == axis.StatusNoRoute {
-		return "⚠"
+		return routeNoRoute
 	}
 	if (d.RemoteIPv4Known && d.RemoteIPv4) || (d.RemoteIPv6Known && d.RemoteIPv6) {
-		return "🌐"
+		return routeRouter
 	}
-	return ""
+	return routeLocal
 }
 
 // localOrRouter describes a single address's route.
@@ -74,34 +97,26 @@ func localOrRouter(remote, noRoute bool) string {
 	return "local network"
 }
 
-// Indizes besonderer Spalten in columns
-var (
-	ipColumn     = 3
-	ipv6Column   = 4
-	routeColumn  = len(columns) - 4
-	pingColumn   = len(columns) - 3
-	connColumn   = len(columns) - 2
-	statusColumn = len(columns) - 1
-)
-
 type window struct {
 	*adw.ApplicationWindow
 	app *adw.Application
 
 	reg           *axis.Registry // use in the GTK thread only
 	creds         map[string][2]string
-	fwd           *axis.Forwarder         // local forwardings to link-local IPv6 addresses
-	manual        []string                // manually added camera addresses (IPv4/IPv6)
-	disc          *axis.Discovery         // running discovery (for manual additions)
-	infoAt        map[string]time.Time    // last query with login (refreshInfo)
-	lastUser      string                  // user name entered last (preset)
-	lastForAll    bool                    // "for all others too" chosen last
-	cells         map[string][]*gtk.Label // bound cells per device, for live updates
-	fwCheck       bool                    // compare firmware with axis.com (list hint)
-	updateButton  *gtk.Button             // "Update available" hint in the header bar
-	updateTag     string                  // newer release currently shown
-	updateRunning bool                    // app update check in flight
-	updateCancel  context.CancelFunc      // stops the running update check
+	fwd           *axis.Forwarder      // local forwardings to link-local IPv6 addresses
+	manual        []string             // manually added camera addresses (IPv4/IPv6)
+	disc          *axis.Discovery      // running discovery (for manual additions)
+	infoAt        map[string]time.Time // last query with login (refreshInfo)
+	lastUser      string               // user name entered last (preset)
+	lastForAll    bool                 // "for all others too" chosen last
+	cells         map[string][]*cell   // bound cells per device, for live updates
+	manualSpecs   map[string]string    // cache of ManualSpecFor per device state ("M" badge)
+	fwCheck       bool                 // compare firmware with axis.com (list hint)
+	updateButton  *gtk.Button          // "Update available" hint in the header bar
+	updateTag     string               // newer release currently shown
+	updateRunning bool                 // app update check in flight
+	updateCancel  context.CancelFunc   // stops the running update check
+	help          *helpWindow          // help window, created on first use
 
 	keys      *gtk.StringList
 	filter    *gtk.CustomFilter
@@ -119,7 +134,7 @@ type window struct {
 	loginOpen   map[string]bool         // a login dialog is already open for this device
 	live        *gtk.Box                // "Discovery running" indicator in the header bar
 	spin        map[string]*gtk.Spinner // spinner of the status cell per device
-	statusParts map[uintptr]statusPart  // Statuszellen-Box → Inhalt
+	parts       map[uintptr]*cell       // cell root widget → its parts
 }
 
 func newWindow(app *adw.Application) *window {
@@ -131,7 +146,8 @@ func newWindow(app *adw.Application) *window {
 		reg:               axis.NewRegistry(),
 		creds:             map[string][2]string{},
 		manual:            s.Manual,
-		cells:             map[string][]*gtk.Label{},
+		cells:             map[string][]*cell{},
+		manualSpecs:       map[string]string{},
 		buttons:           map[string]*gtk.Button{},
 		contents:          map[string]*adw.ButtonContent{},
 		locks:             map[string]*gtk.Image{},
@@ -139,7 +155,7 @@ func newWindow(app *adw.Application) *window {
 		infoRunning:       map[string]bool{},
 		loginOpen:         map[string]bool{},
 		spin:              map[string]*gtk.Spinner{},
-		statusParts:       map[uintptr]statusPart{},
+		parts:             map[uintptr]*cell{},
 		fwd:               axis.NewForwarder(),
 		fwCheck:           firmwareCheckEnabled(),
 		infoAt:            map[string]time.Time{},
@@ -211,7 +227,11 @@ func (w *window) build() {
 	menu.Append("Manual cameras", "win.manual")
 	menu.Append("Export device list …", "win.export")
 	menu.Append("Forget stored credentials", "win.forget")
-	menu.Append("About "+appName, "app.about")
+	about := gio.NewMenu()
+	about.Append("Keyboard shortcuts", "win.shortcuts")
+	about.Append("Help", "win.help")
+	about.Append("About "+appName, "app.about")
+	menu.AppendSection("", about)
 	mb := gtk.NewMenuButton()
 	mb.SetIconName("open-menu-symbolic")
 	mb.SetMenuModel(menu)
@@ -240,17 +260,38 @@ func (w *window) build() {
 		w.onNetwork()
 	})
 
-	var ipCol *gtk.ColumnViewColumn
+	// Right-click on a column header: show or hide the optional columns.
+	s, _ := loadSettings()
+	headerMenu := gio.NewMenu()
+	headerMenu.Append("Interface column", "win.show-interface")
+	var ipCol, ifaceCol *gtk.ColumnViewColumn
 	for i, c := range columns {
 		col := w.makeColumn(i, c)
+		col.SetHeaderMenu(headerMenu)
 		cv.AppendColumn(col)
-		if i == ipColumn {
+		switch i {
+		case ipColumn:
 			ipCol = col
+		case ifaceColumn:
+			ifaceCol = col
 		}
 	}
 	cv.SortByColumn(ipCol, gtk.SortAscending)
+	ifaceCol.SetVisible(s.ShowInterface)
+	showIface := gio.NewSimpleActionStateful("show-interface", nil, glib.NewVariantBoolean(s.ShowInterface))
+	showIface.ConnectActivate(func(*glib.Variant) {
+		on := !ifaceCol.Visible()
+		ifaceCol.SetVisible(on)
+		showIface.SetState(glib.NewVariantBoolean(on))
+		if err := updateSettings(func(s *settings) { s.ShowInterface = on }); err != nil {
+			w.toast("Setting not saved: " + err.Error())
+		}
+	})
+	w.AddAction(showIface)
 
+	// Columns share the window width: no horizontal scrolling.
 	scroller := gtk.NewScrolledWindow()
+	scroller.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
 	scroller.SetVExpand(true)
 	scroller.SetChild(cv)
 
@@ -344,11 +385,13 @@ func (w *window) build() {
 	w.SetContent(w.toasts)
 
 	for name, cb := range map[string]func(){
-		"rescan": w.rescan,
-		"search": func() { w.search.GrabFocus() },
-		"manual": w.onAddManual,
-		"forget": w.forgetCredentials,
-		"export": w.onExport,
+		"rescan":    w.rescan,
+		"search":    func() { w.search.GrabFocus() },
+		"manual":    w.onAddManual,
+		"forget":    w.forgetCredentials,
+		"export":    w.onExport,
+		"help":      func() { w.showHelp("") },
+		"shortcuts": func() { w.showHelp("keys") },
 	} {
 		a := gio.NewSimpleAction(name, nil)
 		cb := cb
@@ -416,118 +459,152 @@ type listCell interface {
 	SetChild(gtk.Widgetter)
 }
 
+// cell holds the widgets of one table cell. Every cell has a label; some columns add more.
+type cell struct {
+	root  *gtk.Box
+	l     *gtk.Label
+	sp    *gtk.Spinner     // status: a query or login check is running
+	badge *gtk.Label       // status: "M" for manually added cameras
+	route *gtk.Box         // ping: route symbol (holds branch or warn)
+	fork  *gtk.DrawingArea // ping: reached through a router
+	warn  *gtk.Image       // ping: different subnet
+	icon  *gtk.Image       // connection: lock
+}
+
 func (w *window) makeColumn(idx int, c column) *gtk.ColumnViewColumn {
 	f := gtk.NewSignalListItemFactory()
 	f.ConnectSetup(func(obj *coreglib.Object) {
-		l := gtk.NewLabel("")
+		ce := &cell{root: gtk.NewBox(gtk.OrientationHorizontal, 6), l: gtk.NewLabel("")}
+		l := ce.l
 		l.SetXAlign(0)
 		l.SetEllipsize(pango.EllipsizeEnd)
-		// right-click on a cell: context menu for manually added cameras
-		rowMenu := func(anchor gtk.Widgetter, add func(gtk.EventControllerer)) {
-			g := gtk.NewGestureClick()
-			g.SetButton(3)
-			g.ConnectPressed(func(_ int, x, y float64) {
-				if key := w.keyOfLabel(idx, l); key != "" {
-					w.onRowMenu(key, anchor, x, y)
-				}
-			})
-			add(g)
-		}
-		rowMenu(l, l.AddController)
-		if idx == ipColumn {
-			// double-click on the IP opens the web interface (instead of the network dialog)
-			l.SetTooltipText("Double-click opens the web interface")
+		switch idx {
+		case serialColumn:
+			l.AddCSSClass("monospace")
+		case hostColumn, ipColumn, ipv6Column:
+			// Links to the web interface. Only the text is clickable: the label doesn't fill
+			// the cell, so a click next to it selects the row as usual.
+			l.AddCSSClass("monospace")
+			if idx != hostColumn {
+				l.SetEllipsize(pango.EllipsizeMiddle) // addresses: keep both ends
+			}
+			l.SetHAlign(gtk.AlignStart)
 			click := gtk.NewGestureClick()
 			click.ConnectPressed(func(n int, _, _ float64) {
-				if n == 2 {
+				if n >= 2 && ce.l.HasCSSClass("link-cell") {
+					// second click of a double-click: the browser is already open, and
+					// the row must not open the network settings on top of it
 					click.SetState(gtk.EventSequenceClaimed)
-					if d := w.reg.Get(w.keyOfLabel(idx, l)); d != nil && d.IP != "" {
-						w.openWeb(d)
-					}
+				}
+			})
+			click.ConnectReleased(func(n int, _, _ float64) {
+				if n == 1 {
+					w.onLink(idx, ce)
 				}
 			})
 			l.AddController(click)
-		}
-		if idx == ipv6Column {
-			l.SetTooltipText("Double-click opens the web interface via IPv6")
+		case statusColumn:
 			click := gtk.NewGestureClick()
-			click.ConnectPressed(func(n int, _, _ float64) {
-				if n == 2 {
-					click.SetState(gtk.EventSequenceClaimed)
-					if d := w.reg.Get(w.keyOfLabel(idx, l)); d != nil {
-						w.openIPv6(d)
-					}
+			click.ConnectReleased(func(n int, _, _ float64) {
+				if n == 1 {
+					w.onStatusClicked(ce)
 				}
 			})
 			l.AddController(click)
+			l.SetHAlign(gtk.AlignStart)
+			l.SetHExpand(true)
+			ce.sp = gtk.NewSpinner()
+			ce.sp.SetVisible(false)
+			ce.badge = gtk.NewLabel("M")
+			ce.badge.AddCSSClass("manual-badge")
+			ce.badge.SetVAlign(gtk.AlignCenter)
+			ce.badge.SetVisible(false)
+		case pingColumn:
+			l.SetHExpand(true)
+			ce.fork = newForkSymbol()
+			ce.warn = gtk.NewImageFromIconName("dialog-warning-symbolic")
+			ce.warn.AddCSSClass("warning")
+			ce.route = gtk.NewBox(gtk.OrientationHorizontal, 0)
+			ce.route.SetVAlign(gtk.AlignCenter)
+			ce.route.Append(ce.fork)
+			ce.route.Append(ce.warn)
+			ce.route.SetVisible(false)
+		case connColumn:
+			ce.icon = gtk.NewImage()
+			ce.icon.SetVisible(false)
+			ce.root.Append(ce.icon)
 		}
-		if idx != statusColumn {
-			obj.Cast().(listCell).SetChild(l)
-			return
+		if ce.sp != nil {
+			ce.root.Append(ce.sp)
 		}
-		click := gtk.NewGestureClick()
-		click.ConnectReleased(func(n int, _, _ float64) {
-			if n == 1 {
-				w.onStatusClicked(l)
+		ce.root.Append(l)
+		if ce.badge != nil {
+			ce.root.Append(ce.badge)
+		}
+		if ce.route != nil {
+			ce.root.Append(ce.route)
+		}
+		if c.min > 0 {
+			ce.root.SetSizeRequest(c.min, -1)
+		}
+		// right-click on a row: context menu
+		menu := gtk.NewGestureClick()
+		menu.SetButton(3)
+		menu.ConnectPressed(func(_ int, x, y float64) {
+			if key := w.keyOfCell(idx, ce); key != "" {
+				w.onRowMenu(key, ce.root, x, y)
 			}
 		})
-		l.AddController(click)
-		// status cell: spinner (during query/login) + text
-		sp := gtk.NewSpinner()
-		sp.SetVisible(false)
-		box := gtk.NewBox(gtk.OrientationHorizontal, 6)
-		box.Append(sp)
-		box.Append(l)
-		rowMenu(box, box.AddController)
-		w.statusParts[coreglib.InternObject(box).Native()] = statusPart{l, sp}
-		obj.Cast().(listCell).SetChild(box)
+		ce.root.AddController(menu)
+		w.parts[coreglib.InternObject(ce.root).Native()] = ce
+		obj.Cast().(listCell).SetChild(ce.root)
 	})
-	labelOf := func(cell listCell) (*gtk.Label, *gtk.Spinner) {
-		if idx == statusColumn {
-			p := w.statusParts[coreglib.InternObject(cell.Child()).Native()]
-			return p.l, p.sp
-		}
-		return cell.Child().(*gtk.Label), nil
+	cellOf := func(lc listCell) *cell {
+		return w.parts[coreglib.InternObject(lc.Child()).Native()]
 	}
 	f.ConnectBind(func(obj *coreglib.Object) {
-		cell := obj.Cast().(listCell)
-		key := cell.Item().Cast().(*gtk.StringObject).String()
-		l, sp := labelOf(cell)
-		if sp != nil {
-			w.spin[key] = sp
+		lc := obj.Cast().(listCell)
+		key := lc.Item().Cast().(*gtk.StringObject).String()
+		ce := cellOf(lc)
+		if ce == nil {
+			return
+		}
+		if ce.sp != nil {
+			w.spin[key] = ce.sp
 		}
 		cells := w.cells[key]
 		if len(cells) < len(columns) {
-			cells = make([]*gtk.Label, len(columns))
+			cells = make([]*cell, len(columns))
 			w.cells[key] = cells
 		}
-		cells[idx] = l
+		cells[idx] = ce
 		if d := w.reg.Get(key); d != nil {
-			w.render(key, l, idx, d)
+			w.render(key, ce, idx, d)
 		}
 	})
 	f.ConnectUnbind(func(obj *coreglib.Object) {
-		cell := obj.Cast().(listCell)
-		key := cell.Item().Cast().(*gtk.StringObject).String()
-		l, sp := labelOf(cell)
-		if cells := w.cells[key]; cells != nil && cells[idx] != nil &&
-			coreglib.InternObject(cells[idx]).Native() == coreglib.InternObject(l).Native() {
+		lc := obj.Cast().(listCell)
+		key := lc.Item().Cast().(*gtk.StringObject).String()
+		ce := cellOf(lc)
+		if cells := w.cells[key]; cells != nil && cells[idx] == ce {
 			cells[idx] = nil
 		}
-		if sp != nil && w.spin[key] == sp {
-			sp.Stop()
+		if ce != nil && ce.sp != nil && w.spin[key] == ce.sp {
+			ce.sp.Stop()
 			delete(w.spin, key)
 		}
 	})
 	f.ConnectTeardown(func(obj *coreglib.Object) {
-		if idx == statusColumn {
-			if c := obj.Cast().(listCell).Child(); c != nil {
-				delete(w.statusParts, coreglib.InternObject(c).Native())
-			}
+		if c := obj.Cast().(listCell).Child(); c != nil {
+			delete(w.parts, coreglib.InternObject(c).Native())
 		}
 	})
 	col := gtk.NewColumnViewColumn(c.title, &f.ListItemFactory)
-	col.SetExpand(c.expand)
+	if c.width > 0 {
+		col.SetFixedWidth(c.width)
+	} else {
+		col.SetExpand(true)
+	}
 	col.SetResizable(true)
 	less := c.less
 	if less == nil {
@@ -551,24 +628,46 @@ func (w *window) makeColumn(idx int, c column) *gtk.ColumnViewColumn {
 	return col
 }
 
+// newForkSymbol draws the "reached through a router" symbol: a path that forks, in the
+// current foreground color (Adwaita has no such icon).
+func newForkSymbol() *gtk.DrawingArea {
+	a := gtk.NewDrawingArea()
+	a.SetContentWidth(16)
+	a.SetContentHeight(16)
+	a.SetDrawFunc(func(a *gtk.DrawingArea, cr *cairo.Context, width, height int) {
+		c := a.Color()
+		cr.SetSourceRGBA(float64(c.Red()), float64(c.Green()), float64(c.Blue()), float64(c.Alpha()))
+		cr.SetLineWidth(1.5)
+		cr.SetLineCap(cairo.LineCapRound)
+		cr.SetLineJoin(cairo.LineJoinRound)
+		x0, y0 := float64(width-16)/2, float64(height-16)/2
+		path := func(pts ...float64) {
+			cr.MoveTo(x0+pts[0], y0+pts[1])
+			for i := 2; i+1 < len(pts); i += 2 {
+				cr.LineTo(x0+pts[i], y0+pts[i+1])
+			}
+			cr.Stroke()
+		}
+		path(5, 14.5, 5, 2)            // trunk
+		path(2.5, 4.5, 5, 2, 7.5, 4.5) // its arrow head
+		path(5, 10, 11, 6, 11, 2)      // branch
+		path(8.5, 4.5, 11, 2, 13.5, 4.5)
+	})
+	return a
+}
+
 func keyOf(p unsafe.Pointer) string {
 	return coreglib.Take(p).Cast().(*gtk.StringObject).String()
 }
 
-// keyOfLabel returns the device key for the (bound) cell l of column idx.
-func (w *window) keyOfLabel(idx int, l *gtk.Label) string {
-	native := coreglib.InternObject(l).Native()
+// keyOfCell returns the device key the cell ce of column idx is bound to.
+func (w *window) keyOfCell(idx int, ce *cell) string {
 	for key, cells := range w.cells {
-		if c := cells[idx]; c != nil && coreglib.InternObject(c).Native() == native {
+		if cells[idx] == ce {
 			return key
 		}
 	}
 	return ""
-}
-
-type statusPart struct {
-	l  *gtk.Label
-	sp *gtk.Spinner
 }
 
 // busy: a query is running for the device whose result may change the status.
@@ -582,94 +681,214 @@ func (w *window) rerender(key string) {
 	if dev == nil {
 		return
 	}
-	for i, l := range w.cells[key] {
-		if l != nil {
-			w.render(key, l, i, dev)
+	for i, ce := range w.cells[key] {
+		if ce != nil {
+			w.render(key, ce, i, dev)
 		}
 	}
 }
 
-func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
+// setLink gives a label the look of a link (link color, underline on hover, pointer).
+func setLink(l *gtk.Label, on bool) {
+	if on {
+		l.AddCSSClass("link-cell")
+		l.SetCursorFromName("pointer")
+	} else {
+		l.RemoveCSSClass("link-cell")
+		l.SetCursor(nil)
+	}
+}
+
+// linkVia maps a link column to the address it opens.
+func linkVia(idx int) axis.WebVia {
+	switch idx {
+	case ipColumn:
+		return axis.ViaIPv4
+	case ipv6Column:
+		return axis.ViaIPv6
+	}
+	return axis.ViaHostname
+}
+
+func (w *window) render(key string, ce *cell, idx int, d *axis.Device) {
+	l := ce.l
 	l.SetText(columns[idx].text(d))
-	if idx == pingColumn {
-		l.RemoveCSSClass("warning")
-		l.SetTooltipText("")
-		if !d.PingAt.IsZero() {
-			tip := "Last ping: " + d.PingAt.Format("15:04:05") + " (every 2 s)"
-			switch {
-			case d.Ping < 0 && d.PingAddr != "":
-				tip += "\nNo reply from " + d.PingAddr
-			case d.Ping < 0:
-				tip += "\nNo reply"
-			case d.PingAddr != "":
-				tip += "\nvia " + d.PingAddr
-				if f := axis.AddrFamily(d.PingAddr); f != "" {
-					tip += " (" + f + ")"
-				}
-			}
-			l.SetTooltipText(tip)
-			if d.Ping < 0 {
-				l.AddCSSClass("warning")
-			}
-		}
-		return
+	switch idx {
+	case hostColumn, ipColumn, ipv6Column:
+		w.renderLink(ce, idx, d)
+	case pingColumn:
+		w.renderPing(ce, d)
+	case connColumn:
+		renderConnection(ce, d)
+	case statusColumn:
+		w.renderStatus(key, ce, d)
+	}
+}
+
+// renderLink: host name and addresses open the web interface via exactly that address.
+func (w *window) renderLink(ce *cell, idx int, d *axis.Device) {
+	l := ce.l
+	url, copyOnly := d.WebLink(linkVia(idx))
+	link := l.Text() != "" && url != ""
+	setLink(l, link)
+	tip := ""
+	switch {
+	case !link:
+	case idx == ipColumn && d.Status() == axis.StatusNoRoute:
+		tip = "Click for a command that makes this address reachable"
+	case copyOnly:
+		tip = "Click: copy the URL with interface, to paste into the browser"
+	default:
+		tip = "Open the web interface via this address"
 	}
 	if idx == ipv6Column {
-		if d.PreferredIPv6() == "" {
-			l.SetTooltipText("No IPv6 address known")
-			return
-		}
-		tip := "Double-click opens the web interface via IPv6"
-		if len(d.IPv6) > 1 {
+		switch {
+		case d.PreferredIPv6() == "":
+			tip = "No IPv6 address known"
+		case len(d.IPv6) > 1:
 			tip = "All IPv6 addresses:\n" + strings.Join(d.IPv6, "\n") + "\n\n" + tip
 		}
-		l.SetTooltipText(tip)
+	}
+	l.SetTooltipText(tip)
+}
+
+// onLink opens the web interface via the address in the clicked cell.
+func (w *window) onLink(idx int, ce *cell) {
+	if !ce.l.HasCSSClass("link-cell") {
 		return
 	}
-	if idx == routeColumn {
-		l.RemoveCSSClass("dim-label")
-		l.RemoveCSSClass("warning")
-		l.SetTooltipText("")
-		if d.Status() == axis.StatusNoRoute {
-			l.AddCSSClass("warning")
-		}
-		var parts []string
-		if d.RemoteIPv4Known {
-			parts = append(parts, "IPv4: "+localOrRouter(d.RemoteIPv4, d.Status() == axis.StatusNoRoute))
-		}
-		if d.RemoteIPv6Known {
-			parts = append(parts, "IPv6: "+localOrRouter(d.RemoteIPv6, false))
-		}
-		if len(parts) > 0 {
-			l.SetTooltipText("Route – " + strings.Join(parts, ", "))
-		}
+	d := w.reg.Get(w.keyOfCell(idx, ce))
+	if d == nil {
 		return
 	}
-	if idx == connColumn {
-		l.RemoveCSSClass("warning")
-		l.SetTooltipText("")
-		switch d.Connection() {
-		case "HTTPS":
-			l.SetText("🔒 HTTPS")
-			l.SetTooltipText("Encrypted (certificate is not verified)")
-		case "HTTP":
-			l.AddCSSClass("warning")
-			if d.Scheme == "http" {
-				l.SetTooltipText("Unencrypted – explicitly selected in the manual URL")
-			} else {
-				l.SetTooltipText("Unencrypted – device doesn't offer HTTPS")
+	if idx == ipColumn && d.Status() == axis.StatusNoRoute {
+		w.subnetHelp(d)
+		return
+	}
+	url, copyOnly := d.WebLink(linkVia(idx))
+	switch {
+	case url == "":
+	case copyOnly:
+		// Browsers cannot be launched with a zone in the URL, but accept it pasted.
+		w.Clipboard().SetText(url)
+		w.toast("Copied " + url + " – paste it into the browser's address bar")
+	default:
+		gtk.NewURILauncher(url).Launch(context.Background(), &w.Window, nil)
+	}
+}
+
+// renderPing: round-trip time on the left, the route symbol on the right.
+func (w *window) renderPing(ce *cell, d *axis.Device) {
+	l := ce.l
+	l.RemoveCSSClass("warning")
+	l.SetTooltipText("")
+	if !d.PingAt.IsZero() {
+		tip := "Last ping: " + d.PingAt.Format("15:04:05") + " (every 2 s)"
+		switch {
+		case d.Ping < 0 && d.PingAddr != "":
+			tip += "\nNo reply from " + d.PingAddr
+		case d.Ping < 0:
+			tip += "\nNo reply"
+		case d.PingAddr != "":
+			tip += "\nvia " + d.PingAddr
+			if f := axis.AddrFamily(d.PingAddr); f != "" {
+				tip += " (" + f + ")"
 			}
 		}
+		l.SetTooltipText(tip)
+		if d.Ping < 0 {
+			l.AddCSSClass("warning")
+		}
+	}
+	route := routeOf(d)
+	ce.route.SetVisible(route != routeLocal)
+	ce.fork.SetVisible(route == routeRouter)
+	ce.warn.SetVisible(route == routeNoRoute)
+	if route == routeLocal {
+		ce.route.SetTooltipText("")
 		return
 	}
-	if idx != statusColumn {
-		return
+	var parts []string
+	if d.RemoteIPv4Known {
+		parts = append(parts, "IPv4: "+localOrRouter(d.RemoteIPv4, route == routeNoRoute))
 	}
+	if d.RemoteIPv6Known {
+		parts = append(parts, "IPv6: "+localOrRouter(d.RemoteIPv6, false))
+	}
+	tip := ""
+	if len(parts) > 0 {
+		tip = "Route – " + strings.Join(parts, ", ") + "\n\n"
+	}
+	if route == routeNoRoute {
+		tip += "The camera is on this network, but its address is in a subnet this computer " +
+			"has no address in.\nClick the status for a command that makes it reachable."
+	} else {
+		tip += "The camera is in another subnet than this computer and is reached through a " +
+			"router (gateway)."
+	}
+	ce.route.SetTooltipText(tip)
+}
+
+// renderConnection: green lock = HTTPS with a certificate valid for the host name, grey
+// lock = HTTPS otherwise, red open lock = HTTP (ADR 0015; display only).
+func renderConnection(ce *cell, d *axis.Device) {
+	for _, c := range []string{"success", "error", "dim-label"} {
+		ce.icon.RemoveCSSClass(c)
+	}
+	ce.root.SetTooltipText("")
+	ce.icon.SetVisible(d.Connection() != "")
+	switch d.Connection() {
+	case "HTTPS":
+		ce.icon.SetFromIconName("channel-secure-symbolic")
+		if d.CertValid != nil && *d.CertValid {
+			ce.icon.AddCSSClass("success")
+			ce.root.SetTooltipText("Encrypted – the certificate is valid for " + d.WebHostname())
+		} else {
+			ce.icon.AddCSSClass("dim-label")
+			ce.root.SetTooltipText("Encrypted – the certificate is not valid for the host name " +
+				"(e.g. self-signed) and is not checked")
+		}
+	case "HTTP":
+		ce.icon.SetFromIconName("channel-insecure-symbolic")
+		ce.icon.AddCSSClass("error")
+		if d.Scheme == "http" {
+			ce.root.SetTooltipText("Unencrypted – explicitly selected in the manual URL")
+		} else {
+			ce.root.SetTooltipText("Unencrypted – the device does not offer HTTPS")
+		}
+	}
+}
+
+// manualSpec returns the manual entry d belongs to ("" = discovered). Cached: the status
+// cell is rendered with every ping, and entries may be large ranges.
+func (w *window) manualSpec(d *axis.Device) string {
+	if len(w.manual) == 0 {
+		return ""
+	}
+	k := d.Key() + "|" + d.IP + "|" + d.ResolvedIPv4 + "|" + d.Hostname
+	spec, ok := w.manualSpecs[k]
+	if !ok {
+		spec = axis.ManualSpecFor(w.manual, d)
+		w.manualSpecs[k] = spec
+	}
+	return spec
+}
+
+func (w *window) renderStatus(key string, ce *cell, d *axis.Device) {
+	l := ce.l
 	for _, c := range []string{"success", "warning", "error", "dim-label"} {
 		l.RemoveCSSClass(c)
 	}
+	setLink(l, false)
 	l.SetTooltipText("")
-	l.SetCursor(nil)
+	if spec := w.manualSpec(d); spec != "" {
+		ce.badge.SetVisible(true)
+		ce.badge.SetTooltipText("Added manually: " + spec)
+		ce.badge.UpdateProperty([]gtk.AccessibleProperty{gtk.AccessiblePropertyLabel},
+			[]coreglib.Value{*coreglib.NewValue("Added manually: " + spec)})
+	} else {
+		ce.badge.SetVisible(false)
+	}
 	busy := w.busy(key, d)
 	if sp := w.spin[key]; sp != nil {
 		sp.SetVisible(busy)
@@ -679,6 +898,7 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 			sp.Stop()
 		}
 	}
+	// Clickable statuses look like links; color otherwise marks glyphs, not text.
 	switch {
 	case busy:
 		l.AddCSSClass("dim-label")
@@ -688,11 +908,10 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 			l.SetText("Querying …")
 		}
 	case d.Status() == axis.StatusNoRoute:
-		l.AddCSSClass("warning")
+		setLink(l, true)
 		l.SetText("⚠ " + axis.StatusNoRoute)
 		l.SetTooltipText("The camera is on this network, but its address is in a subnet this " +
 			"computer has no address in.\nClick for a command that makes it reachable.")
-		l.SetCursorFromName("pointer")
 	case !d.Online:
 		l.AddCSSClass("dim-label")
 	case d.Status() == axis.StatusUnresolved:
@@ -704,26 +923,24 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 		l.SetText("⚠ " + axis.StatusNoVAPIX)
 		l.SetTooltipText("The device answers, but not with the Axis VAPIX API.")
 	case d.AuthFailed:
-		l.AddCSSClass("error")
+		setLink(l, true)
 		l.SetText("🔑 " + axis.StatusAuthFailed)
 		l.SetTooltipText("User name or password rejected (or no admin rights) – click to log in again")
-		l.SetCursorFromName("pointer")
 	case d.Status() == axis.StatusLoggedIn:
 		l.AddCSSClass("success")
 		l.SetText("✓ " + axis.StatusLoggedIn)
 		l.SetTooltipText("Credentials verified")
 	case d.Status() == axis.StatusNotLoggedIn:
+		setLink(l, true)
 		l.SetText("🔑 " + axis.StatusNotLoggedIn)
 		tip := "Device is set up, password not entered yet – click to log in"
 		if d.IsLocked() {
 			tip += "\nThe device only shows firmware and exact model after login."
 		}
 		l.SetTooltipText(tip)
-		l.SetCursorFromName("pointer")
 	case d.NeedsSetup != nil && *d.NeedsSetup:
-		l.AddCSSClass("warning")
+		setLink(l, true)
 		l.SetTooltipText("Click to create the first administrator")
-		l.SetCursorFromName("pointer")
 	default:
 		l.AddCSSClass("warning")
 	}
@@ -731,27 +948,19 @@ func (w *window) render(key string, l *gtk.Label, idx int, d *axis.Device) {
 
 // onStatusClicked: a click on "Not logged in"/"Wrong password" logs in, on
 // "No password set" sets up.
-func (w *window) onStatusClicked(l *gtk.Label) {
-	native := coreglib.InternObject(l).Native()
-	for key, cells := range w.cells {
-		if c := cells[statusColumn]; c == nil || coreglib.InternObject(c).Native() != native {
-			continue
-		}
-		d := w.reg.Get(key)
-		switch {
-		case d == nil || !d.Online:
-			if d != nil && d.Status() == axis.StatusNoRoute {
-				w.subnetHelp(d)
-			}
-		case d.Status() == axis.StatusNoRoute:
-			w.subnetHelp(d)
-		case d.AuthFailed || d.Status() == axis.StatusNotLoggedIn:
-			w.unlock(d)
-		case d.NeedsSetup != nil && *d.NeedsSetup:
-			w.selectKey(key)
-			w.passwordAction(d)
-		}
-		return
+func (w *window) onStatusClicked(ce *cell) {
+	key := w.keyOfCell(statusColumn, ce)
+	d := w.reg.Get(key)
+	switch {
+	case d == nil:
+	case d.Status() == axis.StatusNoRoute:
+		w.subnetHelp(d)
+	case !d.Online:
+	case d.AuthFailed || d.Status() == axis.StatusNotLoggedIn:
+		w.unlock(d)
+	case d.NeedsSetup != nil && *d.NeedsSetup:
+		w.selectKey(key)
+		w.passwordAction(d)
 	}
 }
 
@@ -819,7 +1028,7 @@ func deviceMatches(d *axis.Device, query string) bool {
 	route := ""
 	if d.RemoteIPv4Known || d.RemoteIPv6Known {
 		route = "local"
-		if remoteText(d) != "" {
+		if routeOf(d) != routeLocal {
 			route = "remote"
 		}
 	}
@@ -971,7 +1180,8 @@ func (w *window) rescan() {
 	}
 	w.keys.Splice(0, w.keys.NItems(), nil)
 	w.reg = axis.NewRegistry()
-	w.cells = map[string][]*gtk.Label{}
+	w.cells = map[string][]*cell{}
+	w.manualSpecs = map[string]string{}
 	w.spin = map[string]*gtk.Spinner{}
 	w.updateActions()
 
@@ -1076,6 +1286,7 @@ func (w *window) addParsed(entries []axis.ManualEntry) (int, error) {
 	}
 	for _, e := range added {
 		w.manual = append(w.manual, e.Spec)
+		clear(w.manualSpecs)
 		if w.disc != nil {
 			for _, dev := range e.Devices {
 				w.disc.AddDevice(dev)
@@ -1088,46 +1299,60 @@ func (w *window) addParsed(entries []axis.ManualEntry) (int, error) {
 	return cameras, nil
 }
 
-// onRowMenu shows the context menu of a device row. Manually added cameras can be removed
-// from the list; discovered devices come back with the next discovery run anyway.
+// onRowMenu shows the context menu of a device row: the web interface via IPv6 (forwarded
+// locally for link-local addresses, ADR 0005) and, for manually added cameras, removing them
+// from the list – discovered devices come back with the next discovery run anyway.
 func (w *window) onRowMenu(key string, anchor gtk.Widgetter, x, y float64) {
 	d := w.reg.Get(key)
 	if d == nil {
 		return
 	}
 	spec := axis.ManualSpecFor(w.manual, d)
-	if spec == "" {
+	hasIPv6 := d.PreferredIPv6() != "" && d.Online
+	if spec == "" && !hasIPv6 {
 		return
 	}
 	w.selectKey(key)
 
-	box := gtk.NewBox(gtk.OrientationVertical, 0)
-	if spec != d.IP {
-		// the entry may be a range/wildcard: name it, the whole entry is removed
-		h := gtk.NewLabel("Manual entry " + spec)
-		h.AddCSSClass("dim-label")
-		h.SetXAlign(0)
-		for _, f := range []func(int){h.SetMarginStart, h.SetMarginEnd} {
-			f(12)
-		}
-		h.SetMarginTop(8)
-		box.Append(h)
-	}
-	item := gtk.NewButtonWithLabel("Remove from list")
-	item.AddCSSClass("flat")
-	item.SetHAlign(gtk.AlignFill)
-	item.SetTooltipText("Stop monitoring " + spec)
-	if l, ok := item.Child().(*gtk.Label); ok {
-		l.SetXAlign(0)
-	}
 	pop := gtk.NewPopover()
 	pop.AddCSSClass("menu")
 	pop.SetHasArrow(false)
-	item.ConnectClicked(func() {
-		pop.Popdown()
-		w.removeManual(spec)
-	})
-	box.Append(item)
+	box := gtk.NewBox(gtk.OrientationVertical, 0)
+	item := func(text, tip string, cb func()) {
+		b := gtk.NewButtonWithLabel(text)
+		b.AddCSSClass("flat")
+		b.SetHAlign(gtk.AlignFill)
+		b.SetTooltipText(tip)
+		if l, ok := b.Child().(*gtk.Label); ok {
+			l.SetXAlign(0)
+		}
+		b.ConnectClicked(func() {
+			pop.Popdown()
+			cb()
+		})
+		box.Append(b)
+	}
+	if hasIPv6 {
+		item("Open website via IPv6", "Link-local addresses are forwarded through a local port",
+			func() { w.openIPv6(d) })
+	}
+	if spec != "" {
+		if hasIPv6 {
+			box.Append(gtk.NewSeparator(gtk.OrientationHorizontal))
+		}
+		if spec != d.IP {
+			// the entry may be a range/wildcard: name it, the whole entry is removed
+			h := gtk.NewLabel("Manual entry " + spec)
+			h.AddCSSClass("dim-label")
+			h.SetXAlign(0)
+			for _, f := range []func(int){h.SetMarginStart, h.SetMarginEnd} {
+				f(12)
+			}
+			h.SetMarginTop(8)
+			box.Append(h)
+		}
+		item("Remove from list", "Stop monitoring "+spec, func() { w.removeManual(spec) })
+	}
 	pop.SetChild(box)
 	pop.SetParent(anchor)
 	rect := gdk.NewRectangle(int(x), int(y), 1, 1)

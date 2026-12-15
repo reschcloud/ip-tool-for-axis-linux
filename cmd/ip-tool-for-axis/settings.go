@@ -25,6 +25,8 @@ type settings struct {
 	PowerFrequency *int    `json:"powerFrequency,omitempty"`
 	Mount          *string `json:"mount,omitempty"`
 	IPv6           *bool   `json:"ipv6,omitempty"`
+	// device list: show the Interface column (hidden by default)
+	ShowInterface bool `json:"showInterface,omitempty"`
 	// manually added cameras (IPv4 or IPv6), monitored like discovered devices
 	Manual []string `json:"manualCameras,omitempty"`
 }

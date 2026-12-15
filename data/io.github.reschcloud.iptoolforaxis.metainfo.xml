@@ -45,6 +45,14 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.0" date="2026-12-15">
+      <description>
+        <p>Host names and addresses in the device list are links to the camera's web interface,
+          and the lock in the Connection column shows whether the certificate is valid for the
+          camera's host name. The list fits the window without horizontal scrolling, marks
+          manually added cameras with "M", and a new help window (F1) explains every function.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-10">
       <description>
         <p>"Identify" flashes the status LED of the selected camera so it can be found on site. The

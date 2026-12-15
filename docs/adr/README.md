@@ -21,3 +21,6 @@ gets a new ADR that supersedes the old one.
 | [0012](0012-app-update-check.md) | Detect new releases once a day and inform the user, never install automatically | accepted |
 | [0013](0013-design-principles.md) | Follow the shared design principles, with documented offline deviations | accepted |
 | [0014](0014-record-architecture-decisions.md) | Record architecture decisions as ADRs | accepted |
+| [0015](0015-certificate-check-for-display.md) | Check the HTTPS certificate against the host name, for display only | accepted |
+| [0016](0016-in-app-help.md) | Help as an in-app window, not Mallard/Yelp | accepted |
+| [0017](0017-device-list-links-and-layout.md) | Device list: links to the web interface, route symbol in the Ping cell, fitted columns (Route column of 0005/0010 superseded) | accepted |

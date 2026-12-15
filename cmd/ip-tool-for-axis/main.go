@@ -49,6 +49,8 @@ func main() {
 	app.SetAccelsForAction("app.quit", []string{"<Control>q"})
 	app.SetAccelsForAction("win.rescan", []string{"F5", "<Control>r"})
 	app.SetAccelsForAction("win.search", []string{"<Control>f"})
+	app.SetAccelsForAction("win.help", []string{"F1"})
+	app.SetAccelsForAction("win.shortcuts", []string{"<Control>question"})
 
 	app.ConnectActivate(func() {
 		if w := app.ActiveWindow(); w != nil {

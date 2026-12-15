@@ -46,6 +46,7 @@ type Device struct {
 	AuthFailed       bool  // the credentials used last were rejected (until Unlocked)
 	Enriched         bool  // state/protocol query has finished (even if unsuccessful)
 	HTTPS            *bool // device speaks HTTPS; nil = unknown
+	CertValid        *bool // HTTPS certificate is trusted and valid for WebHostname (display only); nil = unknown
 	Online           bool
 	Gone             bool          // updates only: device has signed off (mDNS) → offline
 	LastSeen         time.Time     // last reply from the device (ping, HTTP, mDNS, SSDP)
@@ -202,6 +203,9 @@ func (d *Device) Merge(u Device) {
 	if u.HTTPS != nil && sameAddr {
 		d.HTTPS = u.HTTPS
 	}
+	if u.CertValid != nil && sameAddr {
+		d.CertValid = u.CertValid
+	}
 	if !u.PingAt.IsZero() && u.PingAt.After(d.PingAt) && sameAddr {
 		d.Ping, d.PingAt = u.Ping, u.PingAt
 		d.Pingable = d.Pingable || u.Ping >= 0
@@ -319,8 +323,13 @@ func (d Device) Connection() string {
 }
 
 // WebURL is the address of the web interface.
-func (d Device) WebURL() string {
-	scheme, host, port := "http", d.IP, d.Port
+func (d Device) WebURL() string { return d.webURLFor(d.IP) }
+
+// webURLFor is the address of the web interface via host: scheme and port as for WebURL
+// (a manual URL's scheme/port win, HTTPS if the device offers it). An IPv6 zone is
+// percent-encoded ("[fe80::1%25eth0]").
+func (d Device) webURLFor(host string) string {
+	scheme, port := "http", d.Port
 	switch {
 	case d.Scheme == "https":
 		scheme, port = "https", d.securePort()
@@ -336,10 +345,62 @@ func (d Device) WebURL() string {
 			port = 80
 		}
 	}
-	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-		return scheme + "://" + urlHost(host) + "/"
+	h := host
+	if strings.Contains(h, ":") {
+		h = "[" + strings.Replace(h, "%", "%25", 1) + "]"
 	}
-	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
+	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+		return scheme + "://" + h + "/"
+	}
+	return scheme + "://" + h + ":" + strconv.Itoa(port) + "/"
+}
+
+// WebHostname is the name the device is reached by: a host name entered manually as is, an
+// mDNS host name (stored without domain) with ".local", a name with a dot as is. "" if the
+// device has no host name. It is also the name the certificate check verifies.
+func (d Device) WebHostname() string {
+	if d.IP != "" {
+		if _, err := netip.ParseAddr(d.IP); err != nil {
+			return d.IP // added manually by name
+		}
+	}
+	h := strings.TrimSuffix(d.Hostname, ".")
+	switch {
+	case h == "":
+		return ""
+	case strings.Contains(h, "."):
+		return h
+	}
+	return h + ".local"
+}
+
+// WebVia names the address a web interface link uses.
+type WebVia int
+
+const (
+	ViaHostname WebVia = iota
+	ViaIPv4
+	ViaIPv6
+)
+
+// WebLink returns the URL of the web interface via exactly one address of the device. copyOnly
+// is true for a link-local IPv6 address: the URL carries the interface (zone), and browsers
+// cannot be launched with it – it can only be pasted. url is "" if the device has no such
+// address.
+func (d Device) WebLink(via WebVia) (url string, copyOnly bool) {
+	var host string
+	switch via {
+	case ViaHostname:
+		host = d.WebHostname()
+	case ViaIPv4:
+		host = d.IPv4()
+	case ViaIPv6:
+		host = d.IPv6Endpoint()
+	}
+	if host == "" {
+		return "", false
+	}
+	return d.webURLFor(host), IsIPv6LinkLocal(host)
 }
 
 // securePort is the HTTPS port: from a manual URL or the global default.
@@ -381,14 +442,6 @@ func (d Device) Endpoints() []string {
 		out = append(out, d.IP) // hostname: last chance with a fresh DNS lookup
 	}
 	return out
-}
-
-// urlHost encloses IPv6 addresses in brackets for use in a URL.
-func urlHost(host string) string {
-	if strings.Contains(host, ":") {
-		return "[" + host + "]"
-	}
-	return host
 }
 
 // PreferredIPv6 is the IPv6 address to display (see PickIPv6).

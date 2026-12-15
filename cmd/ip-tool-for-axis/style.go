@@ -10,6 +10,7 @@ import (
 
 // The action bar buttons are flat by default in libadwaita. Give them a card-like
 // background so they are recognizable as buttons; the login lock sits inside the card.
+// Colors are theme colors or work in light and dark themes (ADR 0013).
 const appCSS = `
 button.action-button {
 	border-radius: 8px;
@@ -39,6 +40,36 @@ button.action-button.destructive-action:hover {
 }
 button.action-button.destructive-action:active {
 	background-color: #8d151f;
+}
+
+/* Device list: host names, addresses and clickable statuses are links. On a selected row
+   the link color is hard to read on the selection color: use the normal foreground there
+   and keep the underline. */
+label.link-cell {
+	color: @accent_color;
+}
+label.link-cell:hover {
+	text-decoration-line: underline;
+}
+columnview row:selected label.link-cell {
+	color: inherit;
+	text-decoration-line: underline;
+}
+
+/* "M" for manually added cameras */
+label.manual-badge {
+	font-size: 0.75em;
+	font-weight: 600;
+	padding: 0 4px;
+	border: 1px solid alpha(currentColor, 0.45);
+	border-radius: 4px;
+	opacity: 0.7;
+}
+
+/* Help window */
+label.help-title {
+	font-size: 1.8em;
+	font-weight: 800;
 }
 `
 

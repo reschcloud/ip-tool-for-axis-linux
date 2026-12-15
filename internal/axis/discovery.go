@@ -53,10 +53,14 @@ func Discover(ctx context.Context, found func(Device), warn func(error)) *Discov
 		}
 	}()
 	go func() {
-		// SSDP once right away, then repeat regularly
+		// SSDP once right away, then repeat regularly. A failing round is reported once,
+		// not every ssdpInterval.
+		once := &repeatWarn{warn: warn}
 		for {
 			if err := d.ssdp(); err != nil {
-				warn(fmt.Errorf("SSDP: %w", err))
+				once.report(fmt.Errorf("SSDP: %w", err))
+			} else {
+				once.report(nil)
 			}
 			select {
 			case <-ctx.Done():
@@ -68,6 +72,24 @@ func Discover(ctx context.Context, found func(Device), warn func(error)) *Discov
 	go d.neighbors()
 	go d.monitor(warn)
 	return &Discovery{d: d}
+}
+
+// repeatWarn reports the failure of a repeating task once, and again only after the error
+// changed or a round succeeded in between (report(nil)).
+type repeatWarn struct {
+	warn func(error)
+	last string
+}
+
+func (r *repeatWarn) report(err error) {
+	if err == nil {
+		r.last = ""
+		return
+	}
+	if msg := err.Error(); msg != r.last {
+		r.last = msg
+		r.warn(err)
+	}
 }
 
 // AddManual starts monitoring the entries in input exactly like discovered devices:
@@ -288,7 +310,7 @@ func (d *discoverer) monitor(warn func(error)) {
 				rtt, used, noReply, err := pingAny(cands, pingTimeout)
 				now := time.Now()
 				u := Device{Serial: t.serial, IP: t.ip, Port: t.port, Scheme: t.scheme,
-					HTTPSPort: t.httpsPort,
+					HTTPSPort:    t.httpsPort,
 					ResolvedIPv4: t.resolvedIPv4, IPv6: t.resolvedIPv6, Iface: t.iface,
 					ResolveFailed: isHost && t.resolveFailed, ResolveKnown: isHost,
 					RemoteIPv4: t.remote4, RemoteIPv4Known: t.remote4Known,
@@ -437,6 +459,17 @@ func noRoute(dev Device, reachable bool) (flag, known bool) {
 func (d *discoverer) enrich(dev Device) {
 	ctx, cancel := context.WithTimeout(d.ctx, 6*time.Second)
 	defer cancel()
+	// The certificate check (display only, ADR 0015) runs in parallel and starts first:
+	// placed after the other queries it would often lose to the time limit.
+	var certRes chan [2]bool
+	certName := dev.WebHostname()
+	if certName != "" && dev.IP != "" && dev.Scheme != "http" {
+		certRes = make(chan [2]bool, 1)
+		go func() {
+			v, k := CertificateValid(ctx, dev.IP, dev.securePort(), certName)
+			certRes <- [2]bool{v, k}
+		}()
+	}
 	c := dev.Client("", "")
 	defer c.hc.CloseIdleConnections() // don't leak keep-alive connections for short queries
 	remote4, remote4Known := dev.RemoteIPv4, dev.RemoteIPv4Known
@@ -495,6 +528,20 @@ func (d *discoverer) enrich(dev Device) {
 	case known && errors.Is(err, ErrNoHTTPS):
 		no := false
 		upd.HTTPS = &no
+	}
+	switch {
+	case upd.HTTPS == nil:
+	case !*upd.HTTPS || certRes == nil:
+		no := false // HTTP, or no host name to check the certificate against
+		upd.CertValid = &no
+	default:
+		select {
+		case r := <-certRes:
+			if r[1] {
+				upd.CertValid = &r[0]
+			}
+		case <-ctx.Done():
+		}
 	}
 	if reachable {
 		upd.Online, upd.LastSeen = true, time.Now()

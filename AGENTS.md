@@ -83,6 +83,10 @@ reuse lint                  # licensing check (CI runs it too)
   max. 3600 s), fallback `ledcontrol/getleds.cgi` + `ledcontrol/set.cgi` (status LED, first
   color; cannot be stopped early). `export.go`: `DeviceRecord`, `WriteDevicesCSV` (semicolon,
   formula cells prefixed with `'`) and `WriteDevicesJSON` for the GUI export and CLI `list -json/-csv`.
+- `certcheck.go`: `CertificateValid` – separate TLS handshake with the host name as SNI, chain
+  verified against the system roots; for the lock color only, connections still accept any
+  certificate (ADR 0015). `enrich` starts it first and in parallel. `Device.WebLink`/
+  `WebHostname` build the per-address web interface URLs the table links use (ADR 0017).
 - `ptz.go` / `stream.go`: PTZ/optics APIs and the MJPEG stream (own multipart parser using
   Content-Length; no 8 s client timeout; snapshot polling fallback).
 
@@ -100,7 +104,8 @@ shows the hint. See ADR 0012.
   re-key an address-only entry when its serial becomes known. See ADR 0002.
 - In the GUI, keep network/DNS/ICMP work off the GTK thread and marshal results back with `ui()`
   (`glib.IdleAdd`); reuse `async()`/`withLogin()` in `actions.go`. ColumnView factories use the
-  `listCell` interface, not a `*gtk.ListItem` assertion. Refresh bound labels via `window.cells`
+  `listCell` interface, not a `*gtk.ListItem` assertion. Refresh bound cells (`cell`: label plus
+  spinner/badge/route symbol/lock) via `window.cells`
   instead of replacing model items on routine updates, so selection survives. See ADR 0003.
 - Login/action gating: when a user exists but no valid login is known, actions show a lock and open
   the login first; after login the original action continues. Open website and live view are
@@ -116,7 +121,8 @@ shows the hint. See ADR 0012.
 - Background monitoring: ping every 2 s (unprivileged ICMP v4/v6, IPv4 first, IPv6 fallback for
   hostnames; if the kernel refuses the socket with EACCES/EPERM – `ping_group_range` on
   Ubuntu/Mint – `Ping`/`PingAllNodes` switch to the system `ping` binary for the session),
-  re-query every `CheckInterval` (10 s), IPv6 neighbors/SSDP every 10 s. Offline after `MaxAge`
+  re-query every `CheckInterval` (10 s), IPv6 neighbors/SSDP every 10 s (a failing SSDP round
+  is reported once, again only after the error changed or a round succeeded – `repeatWarn`). Offline after `MaxAge`
   (10 s) or 25 s for devices that never answer pings. A failed ping must not swallow the update:
   resolved addresses/interface/route travel with it. `Merge` only sets `Online` true or false on
   `Gone`; `Registry.Expire` clears it. Avoid status flicker: spinner only on first check or user
@@ -198,10 +204,24 @@ Manual input supports addresses (IPv4/IPv6, link-local with `%iface`), hostnames
 `http(s)://` URLs, CIDR prefixes, ranges and last-octet wildcards, in mixed lists separated by
 commas, semicolons and/or whitespace. Expand atomically, cap at 1024 addresses, reject host-bit
 CIDRs/loopback/broadcast/malformed URLs, and keep hostnames lowercased. Hostnames are resolved in
-the background; the table shows resolved IPv4/IPv6 and the outgoing interface, the Route column
-(🌐) distinguishes local vs routed per family, and the Ping tooltip names the address (IPv4/IPv6)
+the background; the table shows resolved IPv4/IPv6 and the outgoing interface, the route symbol
+in the Ping cell distinguishes local vs routed per family, and the Ping tooltip names the address (IPv4/IPv6)
 used. DNS failures show "Hostname not resolved"; reachable non-VAPIX targets show "No VAPIX
 response". See ADR 0006.
+
+Device list (ADR 0017): no horizontal scrolling – fixed widths for fixed-content columns, Model/
+Hostname/IPv6/Status expand with a minimum; Interface is hidden by default (column header context
+menu, `showInterface` setting). The route symbol sits at the right of the Ping cell (fork =
+via router, warning triangle = "Different subnet", own tooltip). Hostname, IPv4 and IPv6 are
+links (single click on the text, second click of a double-click ignored; link-local IPv6 copies
+the URL with `%25`-encoded zone instead of opening it); a row double-click/Enter opens the network
+settings. Clickable statuses look like links; on a selected row links use the normal foreground
+with an underline. "M" in the Status cell marks manually added cameras. Connection: green lock =
+certificate valid for the host name, grey = otherwise, red open lock = HTTP (ADR 0015).
+
+Help (`help.go`, ADR 0016): an in-app window with a searchable topic sidebar (F1, main menu;
+Ctrl+? opens the shortcuts topic). **Keep it in step with the menus, the action bar, the columns
+and the shortcuts** – change the help in the same commit.
 
 Manually added cameras can be removed with a right-click on the row (context menu,
 `manualSpecFor` maps the device back to the stored entry; the whole entry is removed, e.g. a
@@ -209,7 +229,8 @@ range). The "Manual cameras" dialog keeps its remove buttons.
 
 Cameras in a foreign subnet are found (mDNS/SSDP are link-local multicast) but unreachable:
 `enrich` sets `Device.NoRouteIPv4` only for mDNS/SSDP results whose IPv4 is outside every local
-prefix, the status shows "Different subnet" and the Route column ⚠ instead of 🌐. `ReachHint`
+prefix, the status shows "Different subnet" and the Ping cell a warning triangle instead of the
+router fork. `ReachHint`
 builds the copyable `sudo ip addr add <addr>/24 dev <iface>` command (GUI dialog with a copy
 button, CLI note in `list` and after connection errors). Never configure an address
 automatically – that needs `CAP_NET_ADMIN`, which neither a normal app nor a Flatpak has. See
@@ -225,7 +246,8 @@ ADR 0010.
   plus an AXIS I8116-E (12.11.x) for anonymous live view/hostname/route/status checks.
 - **Not fully tested**: applying network/time settings in the GUI on real cameras, NTP/preview on
   all models, SSDP against many real devices, `make packages`/Flatpak build/install.sh in this
-  environment, GUI offline transitions, IPv6 double-click in the GUI, My Axis sign-in with a real
+  environment, GUI offline transitions, the link-local IPv6 copy link and the certificate lock with a
+  CA-signed camera certificate, My Axis sign-in with a real
   account, Identify (`findmydevice.cgi` and the `ledcontrol` fallback) on real cameras – the
   `getleds.cgi` response format is parsed loosely because it is not documented. Live view/PTZ/
   optics were tested via the fake camera and partly via CLI on a P3225.
@@ -275,16 +297,21 @@ Read the ADRs before changing fundamental behavior. Index:
 - [0012 – app update check](docs/adr/0012-app-update-check.md)
 - [0013 – design principles and deviations](docs/adr/0013-design-principles.md)
 - [0014 – record architecture decisions](docs/adr/0014-record-architecture-decisions.md)
+- [0015 – certificate check for display](docs/adr/0015-certificate-check-for-display.md)
+- [0016 – in-app help](docs/adr/0016-in-app-help.md)
+- [0017 – device list links and layout](docs/adr/0017-device-list-links-and-layout.md)
 
 ## Conventions
 
 - Language: code, comments, commit messages, this file, ADRs, script output and workflow files in
   English; UI and README in English (German UI is a backlog item, ADR 0013). One language per
   document type.
+<!-- REUSE-IgnoreStart -->
 - Every new source file starts with
   `SPDX-FileCopyrightText: 2026 Michael Resch` and `SPDX-License-Identifier: EUPL-1.2`.
   Documentation and files without comment syntax are covered by `REUSE.toml`; CI runs
-  `reuse lint`.
+  `reuse lint`. Quoted tags in documentation go between the ignore markers of this item.
+<!-- REUSE-IgnoreEnd -->
 - New shipped third-party code (vendored module, font, data set) goes into
   `THIRD_PARTY_NOTICES.md` with version, license and location of the license text.
 - UI follows the shared design principles (ADR 0013); new literal colors must be readable in both

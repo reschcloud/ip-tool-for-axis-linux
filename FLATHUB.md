@@ -132,7 +132,7 @@ Then run `flatpak run io.github.reschcloud.iptoolforaxis` and test the sandbox m
 - [ ] mDNS/Avahi discovery
 - [ ] SSDP discovery (multicast)
 - [ ] Ping v4 and IPv6 fallback; manual hostname/URL/range
-- [ ] Route column (🌐) and resolved IPv4/IPv6/interface
+- [ ] Route symbol in the Ping cell and resolved IPv4/IPv6/interface
 - [ ] Login, wrong password, factory state, change password
 - [ ] Anonymous live view (if enabled on the camera) and authenticated live view
 - [ ] Open website via the default browser/portal

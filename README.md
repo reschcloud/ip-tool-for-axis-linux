@@ -121,13 +121,15 @@ Settings on the cameras themselves stay as you configured them.
 |---|---|
 | Discover devices | Bonjour/mDNS via Avahi (D-Bus) + SSDP/UPnP |
 | Add camera manually | address, hostname, http(s) URL, CIDR or range; monitored like a discovered device, removed again with a right-click |
-| Device behind a router | 🌐 in the "Route" column when the address is outside the directly attached networks |
+| Device behind a router | fork symbol at the right of the Ping cell when the address is outside the directly attached networks |
 | Continuous monitoring | ping every 2 s (IPv4 first, IPv6 fallback), query every 10 s; offline after 10 s without a reply (25 s if it never answers pings) |
 | Model, serial number, firmware | `basicdeviceinfo.cgi` (without login, with login for locked devices) |
 | IPv6 address and interface | Avahi + kernel neighbor table; link-local preferred, EUI-64 from the MAC |
 | VAPIX over IPv6 | IPv6 first, IPv4 as fallback (whichever answers); HTTPS detection uses the same path |
 | Camera in a foreign subnet | detected from mDNS/SSDP, marked as "Different subnet", copyable `ip addr add` hint |
-| Open web interface via IPv6 | link-local addresses via a local forwarding (browsers can't open `fe80::…%iface` URLs) |
+| Open web interface via an address | hostname, IPv4 and IPv6 are links; a link-local IPv6 URL is copied for pasting, right-click → "Open website via IPv6" forwards it locally (browsers can't open `fe80::…%iface` URLs) |
+| Certificate at a glance | lock in the "Connection" column: green = valid for the host name, grey = not verifiable (e.g. self-signed), red = HTTP |
+| Help | in-app help with search (F1, menu → "Help") |
 | Detect factory state / initial password | `systemready.cgi`, `pwdgrp.cgi` |
 | Change an existing password | `pwdgrp.cgi` after login; all actions show a lock and open the login first |
 | Commissioning: power line frequency, mounting position, IPv6 | `param.cgi` (50/60 Hz; ceiling/wall/desk; IPv6 on by default) |
@@ -203,8 +205,14 @@ clears the in-memory logins. Passwords are never written to disk.
 | Manual cameras | – | The addresses, hostnames, URLs, CIDR prefixes and ranges added with **+** |
 
 Communication with the cameras uses **HTTPS** if the device offers it, otherwise HTTP
-(column "Connection"). The cameras' self-signed certificates are accepted without verification:
-encrypted, but no protection against an active attacker on the network.
+(column "Connection").
+
+**Security note:** cameras ship with self-signed certificates, so the app accepts any
+certificate – this also applies to cameras with certificates from a public or company CA. The
+connection is encrypted, but not protected against an active attacker on the network. The lock
+in the "Connection" column only shows the certificate: green = trusted by this computer and
+valid for the camera's host name, grey = otherwise, red = unencrypted HTTP. A green lock does
+not mean that the app's own connections are verified.
 
 **Firmware update:** the firmware column shows when axis.com has a newer version on the device's
 track (LTS tracks stay on their track; menu → "Check axis.com for firmware updates" turns this
@@ -224,8 +232,8 @@ the device verifies the signature itself.
   comma, semicolon and/or spaces. They are pinged and queried exactly like discovered
   devices; hostnames are resolved, their IPv4/IPv6 addresses and interface are shown, and
   the ping tries IPv4 first, then IPv6 (hover over the Ping column to see the address
-  used). A 🌐 in the "Route" column marks devices outside the directly attached networks
-  – their traffic goes through a router.
+  used). A fork symbol at the right of the Ping cell marks devices outside the directly
+  attached networks – their traffic goes through a router.
 - When a camera has a user but the app is not logged in, the action buttons show a small
   padlock and open the login dialog first. After login, "Change password" changes an
   existing password via `pwdgrp.cgi`.
