@@ -43,16 +43,14 @@ type Discovery struct {
 func Discover(ctx context.Context, found func(Device), warn func(error)) *Discovery {
 	d := &discoverer{ctx: ctx, found: found, enriched: map[string]time.Time{},
 		enriching: map[string]bool{}, ifaces: map[string]bool{}, targets: map[string]*target{},
-		enrichSem: make(chan struct{}, 16)}
+		enrichSem: make(chan struct{}, 16), mdnsServices: map[string]string{},
+		ssdpClient: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}},
+		waitCh:     make(chan struct{})}
 	if warn == nil {
 		warn = func(error) {}
 	}
-	go func() {
-		if err := d.avahi(); err != nil {
-			warn(fmt.Errorf("Bonjour/mDNS (Avahi) not available: %w", err))
-		}
-	}()
-	go func() {
+	d.spawn(func() { d.runAvahi(warn) })
+	d.spawn(func() {
 		// SSDP once right away, then repeat regularly. A failing round is reported once,
 		// not every ssdpInterval.
 		once := &repeatWarn{warn: warn}
@@ -68,10 +66,80 @@ func Discover(ctx context.Context, found func(Device), warn func(error)) *Discov
 			case <-time.After(ssdpInterval):
 			}
 		}
-	}()
-	go d.neighbors()
-	go d.monitor(warn)
+	})
+	d.spawn(d.neighbors)
+	d.spawn(func() { d.monitor(warn) })
 	return &Discovery{d: d}
+}
+
+func (d *discoverer) runAvahi(warn func(error)) {
+	r := &repeatWarn{warn: warn}
+	for {
+		err := d.avahi()
+		if d.ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("connection closed")
+		}
+		r.report(fmt.Errorf("Bonjour/mDNS (Avahi) not available: %w", err))
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+// Wait waits until all goroutines started by Discover have finished. The context passed
+// to Discover must be cancelled first.
+func (dc *Discovery) Wait() {
+	if dc == nil || dc.d == nil {
+		return
+	}
+	d := dc.d
+	d.mu.Lock()
+	if d.waitCh == nil {
+		d.mu.Unlock()
+		return
+	}
+	d.closed = true
+	if d.active == 0 {
+		close(d.waitCh)
+		d.waitCh = nil
+	}
+	ch := d.waitCh
+	d.mu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+}
+
+func (d *discoverer) spawn(f func()) {
+	d.mu.Lock()
+	if d.ctx != nil && d.ctx.Err() != nil {
+		d.mu.Unlock()
+		return
+	}
+	if d.waitCh == nil {
+		d.mu.Unlock()
+		go f()
+		return
+	}
+	d.active++
+	d.mu.Unlock()
+	go func() {
+		defer func() {
+			d.mu.Lock()
+			d.active--
+			if d.active == 0 && d.closed && d.waitCh != nil {
+				close(d.waitCh)
+				d.waitCh = nil
+			}
+			d.mu.Unlock()
+		}()
+		f()
+	}()
 }
 
 // repeatWarn reports the failure of a repeating task once, and again only after the error
@@ -132,23 +200,32 @@ type discoverer struct {
 	ctx   context.Context
 	found func(Device)
 
-	mu        sync.Mutex
-	enriched  map[string]time.Time // endpoint → last query
-	enriching map[string]bool      // endpoint → query running
-	ifaces    map[string]bool      // interfaces devices were found on
-	targets   map[string]*target   // key (serial, otherwise IP) → monitored address
-	enrichSem chan struct{}        // limits concurrent HTTP enrichment
+	mu           sync.Mutex
+	enriched     map[string]time.Time // endpoint → last query
+	enriching    map[string]bool      // endpoint → query running
+	ifaces       map[string]bool      // interfaces devices were found on
+	targets      map[string]*target   // key (serial, otherwise IP) → monitored address
+	mdnsServices map[string]string    // mDNS service key → serial number
+	enrichSem    chan struct{}        // limits concurrent HTTP enrichment
+	ssdpClient   *http.Client
+
+	waitCh chan struct{}
+	active int
+	closed bool
 }
 
 // target is the address a device is monitored at (ping, query).
 type target struct {
-	serial    string
-	ip        string // address or hostname
-	port      int
-	scheme    string
-	httpsPort int
-	online    bool
-	source    string
+	serial      string
+	ip          string // address or hostname
+	port        int
+	scheme      string
+	httpsPort   int
+	online      bool
+	offlineAt   time.Time
+	source      string
+	hostname    string
+	hostnameSet bool
 
 	pingIPs       []string  // ping candidates, IPv4 first, then IPv6
 	resolvedIPv4  string    // IPv4 address behind a hostname
@@ -184,6 +261,32 @@ func (d *discoverer) track(dev Device) {
 	if key == "" {
 		return
 	}
+	// Address-only targets (e.g. SSDP before enrichment) are re-keyed once the serial
+	// number becomes known. This must happen atomically with the map update, otherwise
+	// an old address target and the new serial target both keep updating the camera.
+	if dev.Serial != "" && dev.IP != "" {
+		for oldKey, old := range d.targets {
+			if oldKey == key || old.ip != dev.IP || (old.serial != "" && old.serial != dev.Serial) {
+				continue
+			}
+			if old.port != 0 && dev.Port != 0 && old.port != dev.Port {
+				continue
+			}
+			delete(d.targets, oldKey)
+			if d.targets[key] == nil {
+				old.serial = dev.Serial
+				d.targets[key] = old
+			}
+		}
+		for oldKey, old := range d.targets {
+			if oldKey != key && old.ip == dev.IP && old.serial != "" && old.serial != dev.Serial &&
+				(dev.Port == 0 || old.port == 0 || old.port == dev.Port) {
+				// The address was recycled by another camera; stop monitoring the old one
+				// at this address. A still-existing old camera can be discovered again.
+				delete(d.targets, oldKey)
+			}
+		}
+	}
 	t := d.targets[key]
 	if t == nil {
 		if dev.Gone || !dev.Online {
@@ -194,8 +297,12 @@ func (d *discoverer) track(dev Device) {
 	}
 	if dev.Gone {
 		t.online = false
+		if t.offlineAt.IsZero() {
+			t.offlineAt = time.Now()
+		}
 	} else if dev.Online {
 		t.online = true
+		t.offlineAt = time.Time{}
 	}
 	if dev.IP != "" && !(IsAnyLinkLocal(dev.IP) && t.ip != "" && !IsAnyLinkLocal(t.ip)) {
 		if t.ip != dev.IP {
@@ -215,6 +322,9 @@ func (d *discoverer) track(dev Device) {
 	if dev.Serial != "" {
 		t.serial = dev.Serial
 	}
+	if dev.Hostname != "" && (dev.HostnameSet || !t.hostnameSet) {
+		t.hostname, t.hostnameSet = dev.Hostname, dev.HostnameSet
+	}
 	if dev.RemoteIPv4Known {
 		t.remote4, t.remote4Known = dev.RemoteIPv4, true
 	}
@@ -224,12 +334,37 @@ func (d *discoverer) track(dev Device) {
 	if dev.ResolveKnown {
 		t.resolveFailed = dev.ResolveFailed
 	}
-	if dev.Serial != "" && dev.IP != "" {
-		// device was known only by address before (SSDP) → don't monitor twice
-		if old := d.targets[dev.IP]; old != nil && old != t && old.serial == "" {
-			delete(d.targets, dev.IP)
+}
+
+// setTargetSerial moves a target to its serial-number key once enrichment learned it.
+func (d *discoverer) setTargetSerial(ip string, port int, serial string) {
+	if ip == "" || serial == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	oldKey := ""
+	var old *target
+	for k, t := range d.targets {
+		if t.ip == ip && (port == 0 || t.port == 0 || t.port == port) &&
+			(t.serial == "" || t.serial == serial) {
+			oldKey, old = k, t
+			break
 		}
 	}
+	if old == nil {
+		return
+	}
+	old.serial = serial
+	if oldKey == serial {
+		return
+	}
+	if existing := d.targets[serial]; existing != nil && existing != old {
+		delete(d.targets, oldKey)
+		return
+	}
+	delete(d.targets, oldKey)
+	d.targets[serial] = old
 }
 
 // enrichSoon queries dev if the last query of this address is older than enrichInterval.
@@ -243,16 +378,47 @@ func (d *discoverer) enrichSoon(dev Device) {
 	d.enriched[ep] = time.Now()
 	d.enriching[ep] = true
 	d.mu.Unlock()
-	go func() {
-		if d.enrichSem != nil {
-			d.enrichSem <- struct{}{}
-			defer func() { <-d.enrichSem }()
-		}
-		d.enrich(dev)
+	if d.ctx != nil && d.ctx.Err() != nil {
 		d.mu.Lock()
 		delete(d.enriching, ep)
 		d.mu.Unlock()
-	}()
+		return
+	}
+	d.spawn(func() {
+		var done <-chan struct{}
+		if d.ctx != nil {
+			done = d.ctx.Done()
+		}
+		if d.enrichSem != nil {
+			select {
+			case d.enrichSem <- struct{}{}:
+				defer func() { <-d.enrichSem }()
+			case <-done:
+				d.mu.Lock()
+				delete(d.enriching, ep)
+				d.mu.Unlock()
+				return
+			}
+		}
+		defer func() {
+			d.mu.Lock()
+			delete(d.enriching, ep)
+			d.mu.Unlock()
+		}()
+		d.enrich(dev)
+	})
+}
+
+// device builds the partial update for a target; the Hostname from mDNS is kept so the
+// periodic query does not drop a host name needed for the certificate check.
+func (t target) device(isHost bool) Device {
+	return Device{Serial: t.serial, IP: t.ip, Port: t.port, Scheme: t.scheme,
+		HTTPSPort: t.httpsPort, Online: true, Source: t.source,
+		Hostname: t.hostname, HostnameSet: t.hostnameSet,
+		ResolvedIPv4: t.resolvedIPv4, IPv6: t.resolvedIPv6, Iface: t.iface,
+		ResolveFailed: isHost && t.resolveFailed, ResolveKnown: isHost,
+		RemoteIPv4: t.remote4, RemoteIPv4Known: t.remote4Known,
+		RemoteIPv6: t.remote6, RemoteIPv6Known: t.remote6Known}
 }
 
 // monitor pings all known devices and queries them again regularly.
@@ -265,6 +431,18 @@ func (d *discoverer) monitor(warn func(error)) {
 		case <-time.After(PingInterval):
 		}
 		d.mu.Lock()
+		now := time.Now()
+		for ep, at := range d.enriched {
+			if now.Sub(at) > 24*time.Hour {
+				delete(d.enriched, ep)
+			}
+		}
+		for key, t := range d.targets {
+			if !t.online && !t.offlineAt.IsZero() && t.source != SourceManual &&
+				now.Sub(t.offlineAt) > 24*time.Hour {
+				delete(d.targets, key)
+			}
+		}
 		var ts []target
 		type lookup struct{ key, host string }
 		var lookups []lookup
@@ -281,17 +459,13 @@ func (d *discoverer) monitor(warn func(error)) {
 		}
 		d.mu.Unlock()
 		for _, l := range lookups {
-			go d.resolve(l.key, l.host)
+			l := l
+			d.spawn(func() { d.resolve(l.key, l.host) })
 		}
 		for _, t := range ts {
 			_, ipErr := netip.ParseAddr(t.ip)
 			isHost := ipErr != nil
-			dev := Device{Serial: t.serial, IP: t.ip, Port: t.port, Scheme: t.scheme,
-				HTTPSPort: t.httpsPort, Online: true, Source: t.source,
-				ResolvedIPv4: t.resolvedIPv4, IPv6: t.resolvedIPv6, Iface: t.iface,
-				ResolveFailed: isHost && t.resolveFailed, ResolveKnown: isHost,
-				RemoteIPv4: t.remote4, RemoteIPv4Known: t.remote4Known,
-				RemoteIPv6: t.remote6, RemoteIPv6Known: t.remote6Known}
+			dev := t.device(isHost)
 			d.enrichSoon(dev)
 			cands := []string{t.ip}
 			if isHost {
@@ -306,15 +480,12 @@ func (d *discoverer) monitor(warn func(error)) {
 				}
 				continue
 			}
-			go func(t target, cands []string, isHost bool) {
+			d.spawn(func() {
+				t, cands, isHost := t, cands, isHost
 				rtt, used, noReply, err := pingAny(cands, pingTimeout)
 				now := time.Now()
-				u := Device{Serial: t.serial, IP: t.ip, Port: t.port, Scheme: t.scheme,
-					HTTPSPort:    t.httpsPort,
-					ResolvedIPv4: t.resolvedIPv4, IPv6: t.resolvedIPv6, Iface: t.iface,
-					ResolveFailed: isHost && t.resolveFailed, ResolveKnown: isHost,
-					RemoteIPv4: t.remote4, RemoteIPv4Known: t.remote4Known,
-					RemoteIPv6: t.remote6, RemoteIPv6Known: t.remote6Known}
+				u := t.device(isHost)
+				u.Online = false
 				if err != nil && !noReply {
 					warnOnce.Do(func() {
 						warn(fmt.Errorf("ping not possible (%v) – reachability via HTTP only", err))
@@ -334,7 +505,7 @@ func (d *discoverer) monitor(warn func(error)) {
 				if d.ctx.Err() == nil {
 					d.found(u)
 				}
-			}(t, cands, isHost)
+			})
 		}
 	}
 }
@@ -465,10 +636,13 @@ func (d *discoverer) enrich(dev Device) {
 	certName := dev.WebHostname()
 	if certName != "" && dev.IP != "" && dev.Scheme != "http" {
 		certRes = make(chan [2]bool, 1)
-		go func() {
+		d.spawn(func() {
 			v, k := CertificateValid(ctx, dev.IP, dev.securePort(), certName)
-			certRes <- [2]bool{v, k}
-		}()
+			select {
+			case certRes <- [2]bool{v, k}:
+			case <-ctx.Done():
+			}
+		})
 	}
 	c := dev.Client("", "")
 	defer c.hc.CloseIdleConnections() // don't leak keep-alive connections for short queries
@@ -493,14 +667,9 @@ func (d *discoverer) enrich(dev Device) {
 		upd.Model, upd.Firmware = info.Model, info.Firmware
 		if info.Serial != "" {
 			upd.Serial = info.Serial
-			// Let the neighbor table find IPv6 addresses for manual IP targets too.
-			d.mu.Lock()
-			for _, t := range d.targets {
-				if t.ip == dev.IP && (dev.Port == 0 || t.port == dev.Port) {
-					t.serial = info.Serial
-				}
-			}
-			d.mu.Unlock()
+			// Let the neighbor table find IPv6 addresses for manual IP targets too,
+			// and move the target to its stable serial-number key.
+			d.setTargetSerial(dev.IP, dev.Port, info.Serial)
 		}
 	}
 	if err == nil || errors.Is(err, ErrAuth) {
@@ -588,8 +757,12 @@ func (d *discoverer) avahi() error {
 		browsers[path] = true
 	}
 	defer func() {
+		// Never let a stalled D-Bus peer block discovery shutdown/Wait forever.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		for p := range browsers {
-			conn.Object("org.freedesktop.Avahi", p).Call("org.freedesktop.Avahi.ServiceBrowser.Free", 0)
+			_ = conn.Object("org.freedesktop.Avahi", p).CallWithContext(ctx,
+				"org.freedesktop.Avahi.ServiceBrowser.Free", 0).Err
 		}
 	}()
 
@@ -599,7 +772,10 @@ func (d *discoverer) avahi() error {
 			return nil
 		case s, ok := <-sigs:
 			if !ok {
-				return nil
+				if d.ctx.Err() != nil {
+					return nil
+				}
+				return errors.New("D-Bus signal channel closed")
 			}
 			if !browsers[s.Path] || len(s.Body) < 5 {
 				continue
@@ -608,12 +784,40 @@ func (d *discoverer) avahi() error {
 			name, _ := s.Body[2].(string)
 			typ, _ := s.Body[3].(string)
 			domain, _ := s.Body[4].(string)
+			key := mdnsServiceKey(iface, name, typ, domain)
 			switch s.Name {
 			case "org.freedesktop.Avahi.ServiceBrowser.ItemNew":
-				go d.avahiResolve(server, iface, name, typ, domain)
+				d.mu.Lock()
+				if d.mdnsServices == nil {
+					d.mdnsServices = map[string]string{}
+				}
+				if _, exists := d.mdnsServices[key]; !exists {
+					d.mdnsServices[key] = ""
+				}
+				d.mu.Unlock()
+				iface, name, typ, domain := iface, name, typ, domain
+				d.spawn(func() { d.avahiResolve(server, iface, name, typ, domain, key) })
 			case "org.freedesktop.Avahi.ServiceBrowser.ItemRemove":
 				label, mac := splitServiceName(name)
-				if serial := NormMAC(mac); serial != "" {
+				serial := NormMAC(mac)
+				d.mu.Lock()
+				s, exists := d.mdnsServices[key]
+				if exists {
+					delete(d.mdnsServices, key)
+					if s != "" {
+						serial = s
+					}
+					for _, other := range d.mdnsServices {
+						if other != "" && other == serial {
+							serial = ""
+							break
+						}
+					}
+				} else if serial == "" {
+					serial = ""
+				}
+				d.mu.Unlock()
+				if serial != "" {
 					d.emit(Device{Serial: serial, Name: label, Gone: true, Source: "mDNS"})
 				}
 			}
@@ -621,7 +825,11 @@ func (d *discoverer) avahi() error {
 	}
 }
 
-func (d *discoverer) avahiResolve(server dbus.BusObject, iface int32, name, typ, domain string) {
+func mdnsServiceKey(iface int32, name, typ, domain string) string {
+	return fmt.Sprintf("%d|%s|%s|%s", iface, name, typ, domain)
+}
+
+func (d *discoverer) avahiResolve(server dbus.BusObject, iface int32, name, typ, domain, serviceKey string) {
 	ctx, cancel := context.WithTimeout(d.ctx, 5*time.Second)
 	defer cancel()
 	var (
@@ -660,6 +868,15 @@ func (d *discoverer) avahiResolve(server dbus.BusObject, iface int32, name, typ,
 	}
 	if dev.Serial == "" {
 		dev.Serial = NormMAC(mac)
+	}
+	d.mu.Lock()
+	_, active := d.mdnsServices[serviceKey]
+	if active && dev.Serial != "" {
+		d.mdnsServices[serviceKey] = dev.Serial
+	}
+	d.mu.Unlock()
+	if !active {
+		return
 	}
 	d.emit(dev)
 }
@@ -732,10 +949,75 @@ func (d *discoverer) neighbors() {
 
 var ssdpTargets = []string{"urn:axis-com:service:BasicService:1", "upnp:rootdevice"}
 
-func (d *discoverer) ssdp() error {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+type ssdpInterface struct {
+	name string
+	ip   net.IP
+}
+
+func activeIPv4Interfaces() []ssdpInterface {
+	ifaces, err := net.Interfaces()
 	if err != nil {
-		return err
+		return nil
+	}
+	var out []ssdpInterface
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, ad := range addrs {
+			n, ok := ad.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := n.IP.To4()
+			if ip4 == nil {
+				continue
+			}
+			out = append(out, ssdpInterface{name: ifc.Name, ip: append(net.IP(nil), ip4...)})
+			break
+		}
+	}
+	return out
+}
+
+func (d *discoverer) ssdp() error {
+	ifaces := activeIPv4Interfaces()
+	if len(ifaces) == 1 {
+		return d.ssdpOn(ifaces[0])
+	}
+	if len(ifaces) == 0 {
+		return d.ssdpOn(ssdpInterface{})
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var errs []error
+	for _, in := range ifaces {
+		in := in
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := d.ssdpOn(in); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(errs) == len(ifaces) {
+		return errors.Join(errs...)
+	}
+	return nil
+}
+
+func (d *discoverer) ssdpOn(in ssdpInterface) error {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: in.ip, Port: 0})
+	if err != nil {
+		return fmt.Errorf("%s: %w", in.name, err)
 	}
 	defer conn.Close()
 	dst := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
@@ -747,17 +1029,30 @@ func (d *discoverer) ssdp() error {
 				return err
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-d.ctx.Done():
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	seen := map[string]bool{}
 	buf := make([]byte, 4096)
 	deadline := time.Now().Add(4 * time.Second)
+	var readErr error
 	for time.Now().Before(deadline) && d.ctx.Err() == nil {
 		conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 		n, from, err := conn.ReadFromUDP(buf)
 		if err != nil {
-			continue
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			if d.ctx.Err() != nil {
+				return nil
+			}
+			readErr = err // return at the end if no packet was received
+			break
 		}
+		readErr = nil
 		h := ParseSSDP(string(buf[:n]))
 		loc := h["location"]
 		hint := strings.ToLower(h["server"] + h["st"] + h["usn"])
@@ -768,7 +1063,17 @@ func (d *discoverer) ssdp() error {
 			continue
 		}
 		seen[loc] = true
-		go d.ssdpFetch(from.IP.String(), loc)
+		ip, loc := from.IP.String(), loc
+		d.spawn(func() { d.ssdpFetch(ip, loc) })
+	}
+	if d.ctx.Err() != nil {
+		return nil
+	}
+	if readErr != nil && len(seen) == 0 {
+		if in.name != "" {
+			return fmt.Errorf("%s: %w", in.name, readErr)
+		}
+		return readErr
 	}
 	return nil
 }
@@ -780,7 +1085,10 @@ func (d *discoverer) ssdpFetch(ip, location string) {
 		ctx, cancel := context.WithTimeout(d.ctx, 3*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
-		hc := &http.Client{Transport: &http.Transport{Proxy: nil}}
+		hc := d.ssdpClient
+		if hc == nil {
+			hc = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+		}
 		if resp, err := hc.Do(req); err == nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 			resp.Body.Close()
@@ -793,7 +1101,9 @@ func (d *discoverer) ssdpFetch(ip, location string) {
 			}
 		}
 	}
-	d.emit(dev)
+	if d.ctx.Err() == nil {
+		d.emit(dev)
+	}
 }
 
 // ParseSSDP reads the headers of an SSDP reply (keys in lower case).

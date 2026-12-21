@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -23,11 +24,14 @@ import (
 
 type formDialog struct {
 	*adw.Dialog
-	apply   *gtk.Button
-	content gtk.Widgetter
-	spinner *gtk.Spinner
-	toasts  *adw.ToastOverlay
-	box     *gtk.Box
+	apply     *gtk.Button
+	cancel    *gtk.Button
+	content   gtk.Widgetter
+	spinner   *gtk.Spinner
+	toasts    *adw.ToastOverlay
+	box       *gtk.Box
+	busyState bool
+	closed    bool
 }
 
 func newFormDialog(title, applyLabel string, width int) *formDialog {
@@ -38,9 +42,13 @@ func newFormDialog(title, applyLabel string, width int) *formDialog {
 	hb := adw.NewHeaderBar()
 	hb.SetShowEndTitleButtons(false)
 	hb.SetShowStartTitleButtons(false)
-	cancel := gtk.NewButtonWithLabel("Cancel")
-	cancel.ConnectClicked(func() { d.Close() })
-	hb.PackStart(cancel)
+	d.cancel = gtk.NewButtonWithLabel("Cancel")
+	d.cancel.ConnectClicked(func() {
+		if !d.busyState {
+			d.Close()
+		}
+	})
+	hb.PackStart(d.cancel)
 	d.apply = gtk.NewButtonWithLabel(applyLabel)
 	d.apply.AddCSSClass("suggested-action")
 	hb.PackEnd(d.apply)
@@ -64,12 +72,27 @@ func newFormDialog(title, applyLabel string, width int) *formDialog {
 	tv.AddTopBar(hb)
 	tv.SetContent(d.toasts)
 	d.SetChild(tv)
+	var closedHandle coreglib.SignalHandle
+	closedHandle = d.ConnectClosed(func() {
+		coreglib.InternObject(d.Dialog).HandlerDisconnect(closedHandle)
+		d.closed = true
+		d.SetChild(nil) // break the native widget/signal-handler cycle
+		d.apply, d.cancel, d.spinner, d.toasts, d.box, d.content = nil, nil, nil, nil, nil, nil
+	})
 	return d
 }
 
-func (d *formDialog) add(w gtk.Widgetter) { d.box.Append(w) }
+func (d *formDialog) add(w gtk.Widgetter) {
+	if !d.closed {
+		d.box.Append(w)
+	}
+}
 
 func (d *formDialog) busy(on bool) {
+	if d.closed {
+		return
+	}
+	d.busyState = on
 	d.spinner.SetVisible(on)
 	if on {
 		d.spinner.Start()
@@ -78,23 +101,43 @@ func (d *formDialog) busy(on bool) {
 	}
 	d.apply.SetSensitive(!on)
 	d.box.SetSensitive(!on)
+	d.cancel.SetSensitive(!on)
+	d.SetCanClose(!on)
+}
+
+// setCancellable controls whether the dialog may be closed while a background operation
+// is running. It is used by multi-phase operations that are only safe to cancel in some phases.
+func (d *formDialog) setCancellable(on bool) {
+	if d.closed {
+		return
+	}
+	d.SetCanClose(on)
+	if d.cancel != nil {
+		d.cancel.SetSensitive(on)
+	}
 }
 
 func (d *formDialog) toast(msg string) {
-	t := adw.NewToast(msg)
+	if d.closed {
+		return
+	}
+	t := adw.NewToast(tr(msg))
 	t.SetTimeout(5)
 	d.toasts.AddToast(t)
 }
 
 // alert shows a message that may be too long for a toast (a toast cuts it off).
 func (d *formDialog) alert(heading, msg string) {
+	if d.closed {
+		return
+	}
 	if msg != "" {
 		msg = strings.ToUpper(msg[:1]) + msg[1:]
 		if !strings.HasSuffix(msg, ".") {
 			msg += "."
 		}
 	}
-	a := adw.NewAlertDialog(heading, msg)
+	a := adw.NewAlertDialog(heading, tr(msg))
 	a.AddResponse("ok", "OK")
 	a.Present(d)
 }
@@ -110,14 +153,14 @@ func boxedList(rows ...gtk.Widgetter) *gtk.ListBox {
 }
 
 func heading(text string) *gtk.Label {
-	l := gtk.NewLabel(text)
+	l := gtk.NewLabel(tr(text))
 	l.SetXAlign(0)
 	l.AddCSSClass("heading")
 	return l
 }
 
 func note(text string) *gtk.Label {
-	l := gtk.NewLabel(text)
+	l := gtk.NewLabel(tr(text))
 	l.SetXAlign(0)
 	l.SetWrap(true)
 	l.AddCSSClass("dim-label")
@@ -213,20 +256,23 @@ func withLogin[T any](w *window, d *axis.Device, what string,
 		w.passwordAction(d)
 		return
 	}
-	var attempt func(user, pass string, forAll bool)
-	attempt = func(user, pass string, forAll bool) {
+	var attempt func(user, pass string, forAll bool, keys []string)
+	attempt = func(user, pass string, forAll bool, keys []string) {
 		key := d.Key()
 		snap := *d
 		async(func() (T, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			return action(ctx, snap.Client(user, pass))
+			c := snap.Client(user, pass)
+			defer c.CloseIdleConnections()
+			return action(ctx, c)
 		}, func(v T) {
 			w.creds[key] = [2]string{user, pass}
+			delete(w.infoToken, key)
 			done(v)
 			w.refreshInfo(key)
 			if forAll {
-				w.unlockOthers(key, user, pass)
+				w.unlockOthersKeys(keys, user, pass)
 			}
 		}, func(err error) {
 			switch {
@@ -247,18 +293,32 @@ func withLogin[T any](w *window, d *axis.Device, what string,
 		})
 	}
 	if c, ok := w.creds[d.Key()]; ok {
-		attempt(c[0], c[1], false)
+		attempt(c[0], c[1], false, nil)
 	} else {
 		w.askLogin(d, "", attempt)
 	}
 }
 
-func (w *window) askLogin(d *axis.Device, errMsg string, cb func(user, pass string, forAll bool)) {
+func (w *window) askLogin(d *axis.Device, errMsg string, cb func(user, pass string, forAll bool, keys []string)) {
 	key := d.Key()
 	if w.loginOpen[key] {
 		return // a dialog for this device is already open
 	}
 	w.loginOpen[key] = true
+	allKeys := w.loginCandidates(key)
+	var httpDevices []string
+	seenHTTP := map[string]bool{}
+	addHTTP := func(dev *axis.Device) {
+		if dev == nil || dev.HTTPS == nil || *dev.HTTPS || seenHTTP[dev.Key()] {
+			return
+		}
+		seenHTTP[dev.Key()] = true
+		httpDevices = append(httpDevices, label(dev))
+	}
+	addHTTP(d)
+	for _, k := range allKeys {
+		addHTTP(w.reg.Get(k))
+	}
 	body := fmt.Sprintf("%s (%s)", label(d), d.IP)
 	if errMsg != "" {
 		body += "\n\n" + errMsg
@@ -274,15 +334,19 @@ func (w *window) askLogin(d *axis.Device, errMsg string, cb func(user, pass stri
 	pass.SetActivatesDefault(true)
 	extra := gtk.NewBox(gtk.OrientationVertical, 12)
 	extra.Append(boxedList(user, pass))
-	if d.HTTPS != nil && !*d.HTTPS {
-		warn := note("⚠ This device is only reachable via HTTP. The password is transmitted " +
-			"unencrypted and can be read by others on the local network.")
+	if len(httpDevices) > 0 {
+		names := strings.Join(httpDevices, ", ")
+		if len(names) > 300 {
+			names = names[:300] + " …"
+		}
+		warn := note("⚠ These devices are only reachable via HTTP: " + names + ". " +
+			"The password is transmitted unencrypted and can be read by others on the network.")
 		warn.RemoveCSSClass("dim-label")
 		warn.AddCSSClass("warning")
 		extra.Append(warn)
 	}
 	forAll := gtk.NewCheckButtonWithLabel("")
-	if n := len(w.loginCandidates(d.Key())); n > 0 {
+	if n := len(allKeys); n > 0 {
 		forAll.SetLabel(fmt.Sprintf("Use these credentials for all other devices that are not logged in too (%d)", n))
 		forAll.SetActive(w.lastForAll)
 		if l, ok := forAll.Child().(*gtk.Label); ok {
@@ -302,7 +366,11 @@ func (w *window) askLogin(d *axis.Device, errMsg string, cb func(user, pass stri
 		if r == "ok" {
 			all := forAll.Parent() != nil && forAll.Active()
 			w.lastUser, w.lastForAll = strings.TrimSpace(user.Text()), all
-			cb(strings.TrimSpace(user.Text()), pass.Text(), all)
+			var keys []string
+			if all {
+				keys = append([]string(nil), allKeys...)
+			}
+			cb(strings.TrimSpace(user.Text()), pass.Text(), all, keys)
 		}
 	})
 	dlg.ConnectClosed(func() { delete(w.loginOpen, key) })
@@ -370,7 +438,6 @@ func (w *window) subnetHelp(d *axis.Device) {
 		if display := gdk.DisplayGetDefault(); display != nil {
 			display.Clipboard().SetText(hint.Command)
 		}
-		w.toast("Command copied – paste it into a terminal")
 	})
 	dlg.Present(w)
 }
@@ -392,9 +459,9 @@ func (w *window) loginCandidates(except string) []string {
 	return keys
 }
 
-// unlockOthers tries the credentials on all remaining candidates and reports the result.
-func (w *window) unlockOthers(except, user, pass string) {
-	keys := w.loginCandidates(except)
+// unlockOthersKeys tries the credentials on the fixed candidate set captured when the
+// login dialog was confirmed. The set does not grow if another camera appears later.
+func (w *window) unlockOthersKeys(keys []string, user, pass string) {
 	if len(keys) == 0 {
 		return
 	}
@@ -406,23 +473,29 @@ func (w *window) unlockOthers(except, user, pass string) {
 			return
 		}
 		switch ok {
-		case len(keys):
-			w.toast(fmt.Sprintf("Credentials valid on all %d other devices", ok))
 		case 0:
-			w.toast("Credentials not valid on any other device")
+			w.toast("Login failed on all other devices")
 		default:
-			w.toast(fmt.Sprintf("Credentials valid on %d of %d other devices", ok, len(keys)))
+			if ok < len(keys) {
+				w.toast(fmt.Sprintf("Login failed on %d of %d other devices", len(keys)-ok, len(keys)))
+			}
 		}
 	}
 	for _, key := range keys {
 		d := reg.Get(key)
+		if d == nil {
+			finish()
+			continue
+		}
 		snap := *d
 		w.infoPending[key] = true
 		w.rerender(key)
 		async(func() (axis.Device, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			return loginInfo(ctx, snap.Client(user, pass))
+			c := snap.Client(user, pass)
+			defer c.CloseIdleConnections()
+			return loginInfo(ctx, c)
 		}, func(info axis.Device) {
 			delete(w.infoPending, key)
 			if dev := reg.Get(key); dev != nil && reg == w.reg {
@@ -473,16 +546,19 @@ func asUpdate(info axis.Device, dev *axis.Device) axis.Device {
 
 // ---------------------------------------------------------------- Actions
 
-func (w *window) onBrowser() {
-	d := w.selected()
+func (w *window) onBrowser() { w.onBrowserFor(w.selected()) }
+
+func (w *window) onBrowserFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
 	w.openWeb(d)
 }
 
-func (w *window) onPassword() {
-	if d := w.selected(); d != nil {
+func (w *window) onPassword() { w.onPasswordFor(w.selected()) }
+
+func (w *window) onPasswordFor(d *axis.Device) {
+	if d != nil {
 		w.passwordAction(d)
 	}
 }
@@ -511,7 +587,7 @@ func (w *window) passwordAction(d *axis.Device) {
 	dlg.add(heading("Commissioning"))
 	dlg.add(boxedList(freq, mount, ipv6))
 	dlg.SetFocus(p1)
-	key, ip := d.Key(), d.IP
+	key := d.Key()
 	snap := *d
 	dlg.apply.ConnectClicked(func() {
 		u, a, b := strings.TrimSpace(user.Text()), p1.Text(), p2.Text()
@@ -526,7 +602,10 @@ func (w *window) passwordAction(d *axis.Device) {
 			dlg.toast("Please use at least 8 characters")
 			return
 		}
-		setup := readSetup(freq, mount, ipv6)
+		setup, saveErr := readSetup(freq, mount, ipv6)
+		if saveErr != nil {
+			dlg.toast("Setting not saved: " + saveErr.Error())
+		}
 		dlg.busy(true)
 		type result struct {
 			skipped  []string
@@ -535,25 +614,37 @@ func (w *window) passwordAction(d *axis.Device) {
 		async(func() (result, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			if err := snap.Client("", "").CreateInitialUser(ctx, u, a); err != nil {
+			anon := snap.Client("", "")
+			err := anon.CreateInitialUser(ctx, u, a)
+			anon.CloseIdleConnections()
+			if err != nil {
 				return result{}, err
 			}
 			// the user exists – only report errors of the image settings
 			var r result
 			if !setup.Empty() {
-				r.skipped, r.setupErr = snap.Client(u, a).ApplyInitialSetup(ctx, setup)
+				c := snap.Client(u, a)
+				r.skipped, r.setupErr = c.ApplyInitialSetup(ctx, setup)
+				c.CloseIdleConnections()
 			}
 			return r, nil
 		}, func(r result) {
+			dlg.busy(false)
 			w.creds[key] = [2]string{u, a}
+			delete(w.infoToken, key)
 			if dev := w.reg.Get(key); dev != nil {
 				w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP,
 					Port: dev.Port, Online: dev.Online, Unlocked: true})
 			}
-			w.toast(fmt.Sprintf("User \"%s\" created on %s%s", u, ip, setupResult(setup, r.skipped, r.setupErr)))
 			dlg.Close()
+			if r.setupErr != nil {
+				w.toast("Commissioning settings could not be fully applied: " + r.setupErr.Error())
+			} else if len(r.skipped) > 0 {
+				w.toast("Not supported by this camera: " + strings.Join(r.skipped, ", "))
+			}
 		}, func(err error) {
 			if errors.Is(err, axis.ErrHasUser) {
+				dlg.busy(false)
 				dlg.Close()
 				if dev := w.reg.Get(key); dev != nil {
 					no, yes := false, true
@@ -619,16 +710,19 @@ func (w *window) changePassword(d *axis.Device) {
 		async(func() (struct{}, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			return struct{}{}, snap.Client(creds[0], creds[1]).ChangePassword(ctx, target, a)
+			c := snap.Client(creds[0], creds[1])
+			defer c.CloseIdleConnections()
+			return struct{}{}, c.ChangePassword(ctx, target, a)
 		}, func(struct{}) {
+			dlg.busy(false)
 			if target == creds[0] {
 				w.creds[key] = [2]string{target, a}
+				delete(w.infoToken, key)
 				if dev := w.reg.Get(key); dev != nil {
 					w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP,
 						Port: dev.Port, Online: dev.Online, Unlocked: true})
 				}
 			}
-			w.toast("Password for " + target + " changed")
 			dlg.Close()
 		}, func(err error) {
 			dlg.busy(false)
@@ -638,8 +732,14 @@ func (w *window) changePassword(d *axis.Device) {
 	dlg.Present(w)
 }
 
-func (w *window) onNetwork() {
-	d := w.selected()
+func (w *window) onNetwork() { w.onNetworkFor(w.selected()) }
+
+type networkLoad struct {
+	cfg        axis.NetworkConfig
+	interfaces []string
+}
+
+func (w *window) onNetworkFor(d *axis.Device) {
 	if d == nil || d.IP == "" {
 		return
 	}
@@ -648,9 +748,165 @@ func (w *window) onNetwork() {
 		w.passwordAction(d)
 		return
 	}
-	withLogin(w, d, "Network", func(ctx context.Context, c *axis.Client) (axis.NetworkConfig, error) {
-		return c.GetNetwork(ctx)
-	}, func(cfg axis.NetworkConfig) { w.networkDialog(d, cfg) })
+	withLogin(w, d, "Network", func(ctx context.Context, c *axis.Client) (networkLoad, error) {
+		cfg, err := c.GetNetwork(ctx)
+		if errors.Is(err, axis.ErrNetworkInterfaceAmbiguous) {
+			return networkLoad{interfaces: cfg.NetworkInterfaces}, nil
+		}
+		return networkLoad{cfg: cfg}, err
+	}, func(load networkLoad) {
+		if len(load.interfaces) > 1 {
+			w.chooseNetworkInterface(d, load.interfaces)
+			return
+		}
+		w.networkDialog(d, load.cfg)
+	})
+}
+
+func (w *window) chooseNetworkInterface(d *axis.Device, names []string) {
+	dlg := adw.NewAlertDialog("Choose network interface",
+		"This camera reports more than one network interface. Choose the interface to configure.")
+	dd := gtk.NewDropDownFromStrings(names)
+	extra := gtk.NewBox(gtk.OrientationVertical, 6)
+	extra.Append(dd)
+	dlg.SetExtraChild(extra)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("ok", "Continue")
+	dlg.SetResponseAppearance("ok", adw.ResponseSuggested)
+	dlg.SetDefaultResponse("ok")
+	dlg.SetCloseResponse("cancel")
+	dlg.ConnectResponse(func(r string) {
+		if r != "ok" {
+			return
+		}
+		i := int(dd.Selected())
+		if i < 0 || i >= len(names) {
+			return
+		}
+		name := names[i]
+		withLogin(w, d, "Network", func(ctx context.Context, c *axis.Client) (axis.NetworkConfig, error) {
+			return c.GetNetworkInterface(ctx, name)
+		}, func(cfg axis.NetworkConfig) { w.networkDialog(d, cfg) })
+	})
+	dlg.Present(w)
+}
+
+func (w *window) addressConflict(ip, exceptKey string) bool {
+	for _, dev := range w.reg.All() {
+		if dev.Key() == exceptKey {
+			continue
+		}
+		if dev.IPv4() == ip || dev.IP == ip {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *window) updateManualAfterAddressChange(oldIP, newIP string) bool {
+	if oldIP == "" || newIP == "" || oldIP == newIP {
+		return false
+	}
+	changed := false
+	for i, spec := range w.manual {
+		entries, err := axis.ParseManual(spec)
+		if err != nil || len(entries) != 1 || len(entries[0].Devices) != 1 {
+			continue
+		}
+		if entries[0].Devices[0].IP != oldIP {
+			continue
+		}
+		w.manual[i] = strings.Replace(spec, oldIP, newIP, 1)
+		changed = true
+	}
+	if changed {
+		clear(w.manualSpecs)
+		if err := updateSettings(func(s *settings) { s.Manual = w.manual }); err != nil {
+			w.toast("Setting not saved: " + err.Error())
+		}
+		w.rebuildManualIndex()
+	}
+	return changed
+}
+
+// offerManualRangeUpdate asks explicitly before replacing a range/wildcard entry after a
+// camera received a new static address. The old entry may contain other cameras and is
+// therefore never changed silently.
+func (w *window) offerManualRangeUpdate(spec, oldIP, newIP string) {
+	if oldIP == "" || newIP == "" || oldIP == newIP || spec == "" {
+		return
+	}
+	if entries, err := axis.ParseManual(spec); err == nil {
+		for _, e := range entries {
+			for _, dev := range e.Devices {
+				if dev.IP == newIP {
+					return // the entry already covers the new address
+				}
+			}
+		}
+	}
+	dlg := adw.NewAlertDialog("Update manual camera entry?",
+		fmt.Sprintf("The camera moved from %s to %s. The manual entry \"%s\" still contains the old address. "+
+			"Replace it with the new address?", oldIP, newIP, spec))
+	dlg.AddResponse("keep", "Keep entry")
+	dlg.AddResponse("update", "Replace with "+newIP)
+	dlg.SetResponseAppearance("update", adw.ResponseSuggested)
+	dlg.SetDefaultResponse("keep")
+	dlg.SetCloseResponse("keep")
+	dlg.ConnectResponse(func(r string) {
+		if r != "update" {
+			return
+		}
+		for i, s := range w.manual {
+			if s == spec {
+				w.manual[i] = newIP
+			}
+		}
+		clear(w.manualSpecs)
+		if err := updateSettings(func(s *settings) { s.Manual = w.manual }); err != nil {
+			w.toast("Setting not saved: " + err.Error())
+		}
+		w.rebuildManualIndex()
+		w.rescan()
+	})
+	dlg.Present(w)
+}
+
+func (w *window) applyNetwork(d *axis.Device, dlg *formDialog, snap axis.Device, cfg axis.NetworkConfig, n axis.NetworkConfig, oldIP string) {
+	key := d.Key()
+	oldSpec := w.manualSpec(&snap)
+	creds := w.creds[key]
+	dlg.busy(true)
+	async(func() (struct{}, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c := snap.Client(creds[0], creds[1])
+		defer c.CloseIdleConnections()
+		return struct{}{}, c.SetNetwork(ctx, n)
+	}, func(struct{}) {
+		dlg.busy(false)
+		dlg.Close()
+		switch {
+		case !n.DHCP && n.Address != oldIP:
+			w.creds[key] = creds
+			delete(w.infoToken, key)
+			updated := w.updateManualAfterAddressChange(oldIP, n.Address)
+			if !updated && oldSpec != "" {
+				w.offerManualRangeUpdate(oldSpec, oldIP, n.Address)
+			}
+			glib.TimeoutSecondsAdd(5, func() { w.rescan() })
+		case n.DHCP != cfg.DHCP:
+			glib.TimeoutSecondsAdd(8, func() { w.rescan() })
+		}
+		if dev := w.reg.Get(key); dev != nil && !n.HostnameFromDHCP && n.Hostname != "" {
+			w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP, Port: dev.Port,
+				Online: true, Hostname: strings.ToLower(n.Hostname), HostnameSet: true})
+		}
+	}, func(err error) {
+		dlg.busy(false)
+		dlg.alert("Network settings incomplete", "Some settings may already have been saved. "+
+			"Check the camera's network settings again.\n\n"+err.Error())
+	})
 }
 
 func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
@@ -691,7 +947,10 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 		dlg.add(note("Older firmware: configuration via param.cgi"))
 	}
 
-	oldIP, key := d.IP, d.Key()
+	oldIP, key := d.IPv4(), d.Key()
+	if oldIP == "" {
+		oldIP = d.IP
+	}
 	snap := *d
 	dlg.apply.ConnectClicked(func() {
 		n := cfg
@@ -722,33 +981,30 @@ func (w *window) networkDialog(d *axis.Device, cfg axis.NetworkConfig) {
 			dlg.alert("Check the settings", err.Error())
 			return
 		}
-		creds := w.creds[key]
-		dlg.busy(true)
-		async(func() (struct{}, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			return struct{}{}, snap.Client(creds[0], creds[1]).SetNetwork(ctx, n)
-		}, func(struct{}) {
-			dlg.Close()
-			switch {
-			case !n.DHCP && n.Address != oldIP:
-				w.creds[key] = creds
-				w.toast("New address " + n.Address + " set – refreshing discovery")
-				glib.TimeoutSecondsAdd(5, func() { w.rescan() })
-			case n.DHCP != cfg.DHCP:
-				w.toast("Switched to DHCP – refreshing discovery")
-				glib.TimeoutSecondsAdd(8, func() { w.rescan() })
-			default:
-				w.toast("Network settings saved")
-			}
-			if dev := w.reg.Get(key); dev != nil && !n.HostnameFromDHCP && n.Hostname != "" {
-				w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP, Port: dev.Port,
-					Online: true, Hostname: strings.ToLower(n.Hostname), HostnameSet: true})
-			}
-		}, func(err error) {
-			dlg.busy(false)
-			dlg.alert("Network settings not saved", err.Error())
-		})
+		if !n.DHCP && n.Address != oldIP && w.addressConflict(n.Address, key) {
+			dlg.alert("Address already in use", "Another camera in the list already uses "+n.Address+".")
+			return
+		}
+		if !n.DHCP && n.Address != oldIP {
+			dlg.busy(true)
+			async(func() (bool, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				return axis.AddressInUse(ctx, n.Address), nil
+			}, func(used bool) {
+				if used {
+					dlg.busy(false)
+					dlg.alert("Address already in use", "A device already answers at "+n.Address+".")
+					return
+				}
+				w.applyNetwork(d, dlg, snap, cfg, n, oldIP)
+			}, func(err error) {
+				dlg.busy(false)
+				dlg.toast(err.Error())
+			})
+			return
+		}
+		w.applyNetwork(d, dlg, snap, cfg, n, oldIP)
 	})
 	dlg.Present(w)
 }
@@ -759,8 +1015,9 @@ type ntpState struct {
 	Err error
 }
 
-func (w *window) onTime() {
-	d := w.selected()
+func (w *window) onTime() { w.onTimeFor(w.selected()) }
+
+func (w *window) onTimeFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
@@ -850,6 +1107,7 @@ func (w *window) timeDialog(d *axis.Device, st ntpState) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			c := snap.Client(creds[0], creds[1])
+			defer c.CloseIdleConnections()
 			if setNTP {
 				if err := c.SetNTP(ctx, n); err != nil {
 					return struct{}{}, err
@@ -857,8 +1115,8 @@ func (w *window) timeDialog(d *axis.Device, st ntpState) {
 			}
 			return struct{}{}, c.SetTime(ctx, name, syncNow)
 		}, func(struct{}) {
+			dlg.busy(false)
 			dlg.Close()
-			w.toast("Date & time saved")
 		}, func(err error) {
 			dlg.busy(false)
 			dlg.toast(err.Error())
@@ -869,8 +1127,9 @@ func (w *window) timeDialog(d *axis.Device, st ntpState) {
 
 // ---------------------------------------------------------------- Live view (liveview.go)
 
-func (w *window) onPreview() {
-	d := w.selected()
+func (w *window) onPreview() { w.onPreviewFor(w.selected()) }
+
+func (w *window) onPreviewFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
@@ -885,7 +1144,9 @@ func (w *window) onPreview() {
 	async(func() (previewStart, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		return loadPreviewAnonymous(ctx, snap.Client("", ""))
+		c := snap.Client("", "")
+		defer c.CloseIdleConnections()
+		return loadPreviewAnonymous(ctx, c)
 	}, open, func(err error) {
 		if errors.Is(err, axis.ErrAuth) || errors.Is(err, axis.ErrNoUser) {
 			withLogin(w, d, "Live view", loadPreview, open)
@@ -895,8 +1156,9 @@ func (w *window) onPreview() {
 	})
 }
 
-func (w *window) onRestart() {
-	d := w.selected()
+func (w *window) onRestart() { w.onRestartFor(w.selected()) }
+
+func (w *window) onRestartFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
@@ -915,14 +1177,15 @@ func (w *window) onRestart() {
 				return struct{}{}, err
 			}
 			return struct{}{}, c.Restart(ctx)
-		}, func(struct{}) { w.toast("Restart triggered") })
+		}, func(struct{}) {})
 	})
 	dlg.Present(w)
 }
 
-// onIdentify makes the device flash its status LED. The toast offers to stop early.
-func (w *window) onIdentify() {
-	d := w.selected()
+// onIdentify makes the device flash its status LED and offers to stop it early.
+func (w *window) onIdentify() { w.onIdentifyFor(w.selected()) }
+
+func (w *window) onIdentifyFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
@@ -933,36 +1196,54 @@ func (w *window) onIdentify() {
 		return struct{}{}, c.Identify(ctx, axis.IdentifyDuration)
 	}, func(struct{}) {
 		secs := uint(axis.IdentifyDuration / time.Second)
-		t := adw.NewToast(fmt.Sprintf("%s flashes its status LED for %d s", label(d), secs))
-		t.SetTimeout(secs)
-		t.SetButtonLabel("Stop")
+		dlg := adw.NewAlertDialog("Identify camera",
+			fmt.Sprintf("%s flashes its status LED for %d seconds.", label(d), secs))
+		dlg.AddResponse("close", "Close")
+		dlg.AddResponse("stop", "Stop flashing")
+		dlg.SetCloseResponse("close")
 		snap, creds := *d, w.creds[d.Key()]
-		t.ConnectButtonClicked(func() {
+		dlg.ConnectResponse(func(r string) {
+			if r != "stop" {
+				return
+			}
 			async(func() (struct{}, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				return struct{}{}, snap.Client(creds[0], creds[1]).StopIdentify(ctx)
+				c := snap.Client(creds[0], creds[1])
+				defer c.CloseIdleConnections()
+				return struct{}{}, c.StopIdentify(ctx)
 			}, func(struct{}) {}, func(err error) {
 				if errors.Is(err, axis.ErrNotSupported) {
-					w.toast(label(&snap) + ": this firmware stops the LED by itself")
+					w.toast(label(&snap) + ": this firmware cannot stop the LED early")
 					return
 				}
 				w.toast(fmt.Sprintf("%s: %v", label(&snap), err))
 			})
 		})
-		w.toasts.AddToast(t)
+		var timer glib.SourceHandle
+		timer = glib.TimeoutSecondsAdd(secs, func() {
+			timer = 0
+			dlg.Close()
+		})
+		dlg.ConnectClosed(func() {
+			if timer != 0 {
+				glib.SourceRemove(timer)
+			}
+		})
+		dlg.Present(w)
 	})
 }
 
 // onReset resets the device to factory defaults after confirmation.
-func (w *window) onReset() {
-	d := w.selected()
+func (w *window) onReset() { w.onResetFor(w.selected()) }
+
+func (w *window) onResetFor(d *axis.Device) {
 	if d == nil {
 		return
 	}
 	dlg := adw.NewAlertDialog("Reset to factory defaults?",
 		fmt.Sprintf("%s (%s)\n\nAll settings, users and passwords will be deleted. "+
-			"The device restarts and must then be set up again with an initial password.",
+			"The device restarts (about 1–2 minutes) and must then be set up again with an initial password.",
 			label(d), d.IP))
 	keep := gtk.NewCheckButtonWithLabel("Keep network settings (IP address)")
 	keep.SetActive(true)
@@ -973,7 +1254,7 @@ func (w *window) onReset() {
 			hint.SetText("The device stays reachable at " + d.IP + ".")
 		} else {
 			hint.SetText("The device then obtains an address via DHCP; without a DHCP server " +
-				"it uses 192.168.0.90.")
+				"it uses 192.168.0.90. Search again after the restart.")
 		}
 	}
 	keep.ConnectToggled(updHint)
@@ -1000,15 +1281,11 @@ func (w *window) onReset() {
 			return struct{}{}, c.FactoryReset(ctx, keepNet)
 		}, func(struct{}) {
 			delete(w.creds, key)
+			delete(w.infoToken, key)
 			if dev := w.reg.Get(key); dev != nil {
 				yes := true
 				w.onDevice(context.Background(), axis.Device{Serial: dev.Serial, IP: dev.IP,
 					Port: dev.Port, Online: true, NeedsSetup: &yes})
-			}
-			if keepNet {
-				w.toast(label(d) + " is being reset and restarts (about 1–2 minutes)")
-			} else {
-				w.toast(label(d) + " is being reset – search again afterwards, the IP address changes")
 			}
 		})
 	})

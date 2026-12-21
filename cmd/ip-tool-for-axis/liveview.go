@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -61,6 +62,7 @@ type liveView struct {
 	touched time.Time // last user change of a slider
 	polling bool
 	calib   bool // calibration running
+	closed  bool
 }
 
 // previewStart is what the live view needs before it opens: a first image and the
@@ -178,22 +180,40 @@ func (lv *liveView) build(d *axis.Device) {
 	tv.AddBottomBar(bar)
 	lv.dlg.SetChild(tv)
 
-	lv.dlg.ConnectClosed(func() {
+	var closedHandle coreglib.SignalHandle
+	closedHandle = lv.dlg.ConnectClosed(func() {
+		coreglib.InternObject(lv.dlg).HandlerDisconnect(closedHandle)
+		lv.closed = true
 		lv.cancel()
+		lv.c.CloseIdleConnections()
 		lv.stopStream()
-		if p := lv.lens.PTZ; p.PanTilt || p.Zoom || p.Focus {
+		p := lv.lens.PTZ
+		c := lv.c
+		if p.PanTilt || p.Zoom || p.Focus {
 			// never leave the camera moving (button released outside the window etc.)
-			go func(c *axis.Client) {
+			go func(c *axis.Client, p axis.PTZCaps) {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
+				defer c.CloseIdleConnections()
 				c.PTZStop(ctx, p)
-			}(lv.c)
+			}(c, p)
 		}
+		dlg := lv.dlg
+		if lv.pic != nil {
+			lv.pic.SetPaintable(nil) // release the last decoded frame texture
+		}
+		dlg.SetChild(nil)
+		lv.dlg, lv.pic, lv.status, lv.conn, lv.play, lv.toasts = nil, nil, nil, nil, nil, nil
+		lv.speed, lv.zoom, lv.focus, lv.moving = nil, nil, nil, nil
+		lv.w = nil
 	})
 }
 
 func (lv *liveView) toast(msg string) {
-	t := adw.NewToast(msg)
+	if lv.closed || lv.toasts == nil {
+		return
+	}
+	t := adw.NewToast(tr(msg))
 	t.SetTimeout(5)
 	lv.toasts.AddToast(t)
 }
@@ -303,14 +323,17 @@ func (lv *liveView) pollSnapshots(ctx context.Context, ui func(func())) {
 		sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		img, err := lv.c.Snapshot(sctx, previewWidth)
 		cancel()
-		ui(func() {
-			lv.mode = "snapshot"
-			if err != nil {
-				lv.status.SetText(err.Error())
-			} else {
-				lv.showFrame(img)
-			}
-		})
+		if lv.frameBusy.CompareAndSwap(false, true) {
+			ui(func() {
+				lv.frameBusy.Store(false)
+				lv.mode = "snapshot"
+				if err != nil {
+					lv.status.SetText(err.Error())
+				} else {
+					lv.showFrame(img)
+				}
+			})
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -395,17 +418,40 @@ func holdButton(child gtk.Widgetter, tooltip string, start, stop func()) *gtk.Bu
 			stop()
 		}
 	}
-	g.ConnectDragBegin(func(float64, float64) {
-		g.SetState(gtk.EventSequenceClaimed)
+	begin := func() {
 		if !active {
 			active = true
 			b.AddCSSClass("suggested-action") // visible "pressed" state
 			start()
 		}
+	}
+	g.ConnectDragBegin(func(float64, float64) {
+		g.SetState(gtk.EventSequenceClaimed)
+		begin()
 	})
 	g.ConnectDragEnd(func(float64, float64) { end() })
 	g.ConnectCancel(func(*gdk.EventSequence) { end() })
 	b.AddController(g)
+	b.SetFocusable(true)
+	b.NotifyProperty("has-focus", func() {
+		if !b.HasFocus() {
+			end()
+		}
+	})
+	key := gtk.NewEventControllerKey()
+	key.ConnectKeyPressed(func(keyval, _ uint, _ gdk.ModifierType) bool {
+		if keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space {
+			begin()
+			return true
+		}
+		return false
+	})
+	key.ConnectKeyReleased(func(keyval, _ uint, _ gdk.ModifierType) {
+		if keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space {
+			end()
+		}
+	})
+	b.AddController(key)
 	return b
 }
 
@@ -816,9 +862,7 @@ func (lv *liveView) confirmCalibration(btn *gtk.Button) {
 				if err != nil {
 					lv.moving.SetText("")
 					lv.toast("Calibration: " + err.Error())
-					return
 				}
-				lv.toast("Lens calibrated")
 			})
 		}()
 	})

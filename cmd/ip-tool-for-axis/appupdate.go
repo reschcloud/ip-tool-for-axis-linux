@@ -111,10 +111,13 @@ func (w *window) checkAppUpdate(force bool) {
 				w.toast("Setting not saved: " + err.Error())
 			}
 			if tag == "" {
-				if force {
-					w.toast("This is the latest version (" + version + ")")
-				}
 				w.setUpdateAvailable("")
+				if force {
+					dlg := adw.NewAlertDialog("You’re up to date", "This is the latest version ("+version+").")
+					dlg.AddResponse("close", "Close")
+					dlg.SetCloseResponse("close")
+					dlg.Present(w)
+				}
 				return
 			}
 			if force {

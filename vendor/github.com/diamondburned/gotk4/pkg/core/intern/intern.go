@@ -157,6 +157,11 @@ func Get(gobject unsafe.Pointer, take bool) *Box {
 
 	box := TryGet(gobject)
 	if box != nil {
+		// transfer-full callers own one extra reference even when the box is
+		// already interned; release it just like on the fresh-box path below.
+		if !take {
+			C.g_object_unref(C.gpointer(gobject))
+		}
 		return box
 	}
 
@@ -165,6 +170,9 @@ func Get(gobject unsafe.Pointer, take bool) *Box {
 	box, _ = gets(gobject)
 	if box != nil {
 		shared.mu.Unlock()
+		if !take {
+			C.g_object_unref(C.gpointer(gobject))
+		}
 		return box
 	}
 

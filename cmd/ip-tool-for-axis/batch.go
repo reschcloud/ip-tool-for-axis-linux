@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -23,6 +24,11 @@ import (
 )
 
 // Batch configuration: settings → preview (editable) → execution.
+
+type ipCheck struct {
+	pending bool
+	used    bool
+}
 
 type batchDialog struct {
 	w    *window
@@ -35,14 +41,14 @@ type batchDialog struct {
 	plan     []axis.PlanRow
 	planName string
 	as       []axis.Assignment
-	inUse    map[string]bool // IP → already answers
+	inUse    map[string]ipCheck // IP → conflict check state
 
 	toasts *adw.ToastOverlay
 }
 
 func (w *window) onBatch() {
 	sel := w.selectedDevices()
-	b := &batchDialog{w: w, inUse: map[string]bool{}}
+	b := &batchDialog{w: w, inUse: map[string]ipCheck{}}
 	for _, d := range sel {
 		if d.Online && d.IP != "" {
 			b.devs = append(b.devs, *d)
@@ -64,11 +70,19 @@ func (w *window) onBatch() {
 	b.toasts.SetChild(b.nav)
 	b.dlg.SetChild(b.toasts)
 	b.nav.Add(b.settingsPage())
+	var closedHandle coreglib.SignalHandle
+	closedHandle = b.dlg.ConnectClosed(func() {
+		coreglib.InternObject(b.dlg).HandlerDisconnect(closedHandle)
+		b.dlg.SetChild(nil)
+		b.nav, b.toasts = nil, nil
+		b.devs, b.all, b.as, b.plan = nil, nil, nil, nil
+		b.settings = axis.BatchSettings{}
+	})
 	b.dlg.Present(w)
 }
 
 func (b *batchDialog) toast(msg string) {
-	t := adw.NewToast(msg)
+	t := adw.NewToast(tr(msg))
 	t.SetTimeout(6)
 	b.toasts.AddToast(t)
 }
@@ -418,7 +432,11 @@ func (b *batchDialog) settingsPage() *adw.NavigationPage {
 			s.User, s.Password, s.InitPassword = "", "", false
 		}
 		if s.InitPassword {
-			s.Setup = readSetup(freq, mount, ipv6)
+			var err error
+			s.Setup, err = readSetup(freq, mount, ipv6)
+			if err != nil {
+				b.toast("Setting not saved: " + err.Error())
+			}
 		}
 		switch {
 		case needLogin && (s.User == "" || s.Password == ""):
@@ -522,8 +540,21 @@ func (b *batchDialog) previewPage() *adw.NavigationPage {
 		ok := true
 		for i, a := range b.as {
 			probs := a.Problems
-			if a.IP != "" && a.IP != a.Device.IP && b.inUse[a.IP] {
-				probs = append(probs, "address already answers (in use?)")
+			current := a.Device.IPv4()
+			if current == "" {
+				current = a.Device.IP
+			}
+			if a.IP != "" && a.IP != current {
+				if st, ok := b.inUse[a.IP]; ok {
+					switch {
+					case st.pending:
+						probs = append(probs, "checking address …")
+					case st.used:
+						probs = append(probs, "address already answers (in use?)")
+					}
+				} else {
+					probs = append(probs, "address check pending")
+				}
 			}
 			h := hints[i]
 			h.RemoveCSSClass("error")
@@ -545,16 +576,23 @@ func (b *batchDialog) previewPage() *adw.NavigationPage {
 		if ip == "" {
 			return
 		}
-		if _, done := b.inUse[ip]; done {
+		if st, done := b.inUse[ip]; done {
+			if st.pending || st.used {
+				return
+			}
 			return
 		}
-		b.inUse[ip] = false
+		b.inUse[ip] = ipCheck{pending: true}
+		refresh()
 		async(func() (bool, error) {
 			return axis.AddressInUse(context.Background(), ip), nil
 		}, func(used bool) {
-			b.inUse[ip] = used
+			b.inUse[ip] = ipCheck{used: used}
 			refresh()
-		}, func(error) {})
+		}, func(error) {
+			b.inUse[ip] = ipCheck{used: true}
+			refresh()
+		})
 	}
 
 	for i := range b.as {
@@ -590,7 +628,13 @@ func (b *batchDialog) previewPage() *adw.NavigationPage {
 		ip.ConnectChanged(func() {
 			a.IP = strings.TrimSpace(ip.Text())
 			refresh()
-			checkIP(a.IP)
+			current := a.Device.IPv4()
+			if current == "" {
+				current = a.Device.IP
+			}
+			if a.IP != current {
+				checkIP(a.IP)
+			}
 		})
 		host.ConnectChanged(func() {
 			a.Hostname = strings.ToLower(strings.TrimSpace(host.Text()))
@@ -639,7 +683,13 @@ func (b *batchDialog) previewPage() *adw.NavigationPage {
 
 	refresh()
 	for _, a := range b.as {
-		checkIP(a.IP)
+		current := a.Device.IPv4()
+		if current == "" {
+			current = a.Device.IP
+		}
+		if a.IP != current {
+			checkIP(a.IP)
+		}
 	}
 	apply.ConnectClicked(func() {
 		run := b.runPage()
@@ -745,9 +795,11 @@ func (b *batchDialog) runPage() *adw.NavigationPage {
 		})
 		ui(func() {
 			cancel()
-			failed := 0
+			failed, skipped := 0, 0
 			for _, r := range res {
 				switch {
+				case errors.Is(r.Err, axis.ErrCancelled):
+					skipped++
 				case r.Err == nil:
 					if r.Hostname != "" {
 						if dev := b.w.reg.Get(r.Device.Key()); dev != nil {
@@ -773,11 +825,15 @@ func (b *batchDialog) runPage() *adw.NavigationPage {
 					failed++
 				}
 			}
-			if failed == 0 {
+			switch {
+			case failed == 0 && skipped == 0:
 				status.SetText(fmt.Sprintf("All %d devices configured", len(res)))
-			} else {
-				status.SetText(fmt.Sprintf("%d of %d devices configured, %d failed",
-					len(res)-failed, len(res), failed))
+			case failed == 0:
+				status.SetText(fmt.Sprintf("%d of %d devices configured, %d skipped after cancel",
+					len(res)-skipped, len(res), skipped))
+			default:
+				status.SetText(fmt.Sprintf("%d of %d devices configured, %d failed, %d skipped",
+					len(res)-failed-skipped, len(res), failed, skipped))
 			}
 			stop.SetVisible(false)
 			saveLog.SetVisible(true)
@@ -809,8 +865,6 @@ func (b *batchDialog) saveLog(res []axis.BatchResult) {
 		}
 		if err != nil {
 			b.toast("Log not saved: " + err.Error())
-		} else {
-			b.toast("Log saved")
 		}
 	})
 }

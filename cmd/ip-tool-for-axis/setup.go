@@ -4,7 +4,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
@@ -36,12 +35,12 @@ func setupRows() (freq, mount *adw.ComboRow, ipv6 *adw.SwitchRow) {
 }
 
 // readSetup reads the selection and remembers it for next time.
-func readSetup(freq, mount *adw.ComboRow, ipv6 *adw.SwitchRow) axis.InitialSetup {
+func readSetup(freq, mount *adw.ComboRow, ipv6 *adw.SwitchRow) (axis.InitialSetup, error) {
 	v6 := ipv6.Active()
 	s := axis.InitialSetup{PowerFrequency: freqValues[freq.Selected()], Mount: mountValues[mount.Selected()],
 		IPv6: &v6}
-	updateSettings(func(st *settings) { st.PowerFrequency, st.Mount, st.IPv6 = &s.PowerFrequency, &s.Mount, &v6 })
-	return s
+	err := updateSettings(func(st *settings) { st.PowerFrequency, st.Mount, st.IPv6 = &s.PowerFrequency, &s.Mount, &v6 })
+	return s, err
 }
 
 func savedSetup() axis.InitialSetup {
@@ -59,22 +58,4 @@ func savedSetup() axis.InitialSetup {
 		}
 	}
 	return s
-}
-
-// setupResult describes the result for a message (", 50 Hz, Ceiling, IPv6 enabled").
-func setupResult(s axis.InitialSetup, skipped []string, err error) string {
-	if err != nil {
-		return fmt.Sprintf(" – power line frequency/mounting position/IPv6 not set: %v", err)
-	}
-	out := ""
-	if s.PowerFrequency != 0 && !slices.Contains(skipped, axis.SettingPowerFrequency) {
-		out += fmt.Sprintf(", %d Hz", s.PowerFrequency)
-	}
-	if s.Mount != "" && !slices.Contains(skipped, axis.SettingMount) {
-		out += ", " + axis.MountName(s.Mount)
-	}
-	if s.IPv6 != nil && !slices.Contains(skipped, axis.SettingIPv6) {
-		out += map[bool]string{true: ", IPv6 enabled", false: ", IPv6 disabled"}[*s.IPv6]
-	}
-	return out
 }

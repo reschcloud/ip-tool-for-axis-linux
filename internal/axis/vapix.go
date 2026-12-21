@@ -105,7 +105,25 @@ func probeHTTPS(ctx context.Context, host string, dial func(context.Context, str
 	} else if ctx.Err() != nil {
 		return false // cancelled – don't remember anything
 	}
+	if ctx.Err() != nil {
+		return false // cancelled during the handshake
+	}
 	schemeMu.Lock()
+	for k, e := range schemeCache {
+		if time.Since(e.at) >= schemeTTL {
+			delete(schemeCache, k)
+		}
+	}
+	if len(schemeCache) >= 256 {
+		var oldest string
+		var oldestAt time.Time
+		for k, e := range schemeCache {
+			if oldest == "" || e.at.Before(oldestAt) {
+				oldest, oldestAt = k, e.at
+			}
+		}
+		delete(schemeCache, oldest)
+	}
 	schemeCache[host] = schemeEntry{https: err == nil, at: time.Now()}
 	schemeMu.Unlock()
 	return err == nil
@@ -155,13 +173,19 @@ func NewClient(host string, port int, user, pass string) *Client {
 	c.hc = &http.Client{
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
-			Proxy:           nil, // cameras are local, never via a proxy
-			TLSClientConfig: tlsConfig(),
-			DialContext:     c.dial,
+			Proxy:               nil, // cameras are local, never via a proxy
+			TLSClientConfig:     tlsConfig(),
+			DialContext:         c.dial,
+			IdleConnTimeout:     30 * time.Second,
+			MaxIdleConns:        4,
+			MaxIdleConnsPerHost: 2,
 		},
 	}
 	return c
 }
+
+// CloseIdleConnections releases idle keep-alive connections held by this client.
+func (c *Client) CloseIdleConnections() { c.hc.CloseIdleConnections() }
 
 // Prefer sets the addresses to try for this device, in order of preference (IPv6 first).
 // host stays the identity used in URLs; the address that answered last is tried first.
@@ -575,6 +599,7 @@ func (c *Client) CheckLogin(ctx context.Context) error {
 	if errors.Is(err, ErrAuth) {
 		// rejected – because of the password or the factory state?
 		anon := NewClient(c.host, c.port, "", "")
+		defer anon.CloseIdleConnections()
 		anon.scheme, anon.httpsPort = c.scheme, c.httpsPort
 		if needs, e := anon.NeedsInitialUser(ctx); e == nil && needs {
 			return ErrNoUser
@@ -634,38 +659,60 @@ func (c *Client) ChangePassword(ctx context.Context, user, pass string) error {
 
 // ---------------------------------------------------------------- Network
 
+// ErrNetworkInterfaceAmbiguous is returned when a camera has several network interfaces
+// and the caller did not select one with GetNetworkInterface.
+var ErrNetworkInterfaceAmbiguous = errors.New("device has multiple network interfaces")
+
 // NetworkConfig is the simplified IPv4/hostname/DNS configuration.
 type NetworkConfig struct {
-	DHCP             bool
-	Address          string
-	Prefix           int
-	Gateway          string
-	Hostname         string
-	HostnameFromDHCP bool
-	DNSFromDHCP      bool
-	DNS              []string
-	DeviceName       string
-	IPv6             *bool // IPv6 enabled; nil = firmware doesn't offer the setting
-	IPv6Addresses    []string // read only: IPv6 addresses the device reports for itself (without zone)
-	Legacy           bool  // device only knows param.cgi
+	DHCP              bool
+	Address           string
+	Prefix            int
+	Gateway           string
+	Hostname          string
+	HostnameFromDHCP  bool
+	DNSFromDHCP       bool
+	DNS               []string
+	DeviceName        string
+	NetworkInterfaces []string // read only: all interfaces the device reports
+	IPv6              *bool    // IPv6 enabled; nil = firmware doesn't offer the setting
+	IPv6Addresses     []string // read only: IPv6 addresses the device reports for itself (without zone)
+	Legacy            bool     // device only knows param.cgi
+}
+
+func validDeviceIPv4(a netip.Addr) bool {
+	return a.IsValid() && a.Is4() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast()
 }
 
 // Validate checks the input and normalizes it.
 func (n *NetworkConfig) Validate() error {
+	n.Address = strings.TrimSpace(n.Address)
+	n.Gateway = strings.TrimSpace(n.Gateway)
+	n.Hostname = strings.TrimSpace(n.Hostname)
 	if !n.DHCP {
 		a, err := netip.ParseAddr(n.Address)
-		if err != nil || !a.Is4() {
+		if err != nil || !validDeviceIPv4(a) {
 			return fmt.Errorf("invalid IP address %q", n.Address)
 		}
 		if n.Prefix < 1 || n.Prefix > 32 {
 			return fmt.Errorf("invalid prefix /%d", n.Prefix)
 		}
+		pfx := netip.PrefixFrom(a, n.Prefix).Masked()
+		if isNetOrBroadcast(a, pfx) {
+			return errors.New("IP address is the network or broadcast address")
+		}
 		if n.Gateway != "" {
 			g, err := netip.ParseAddr(n.Gateway)
-			if err != nil || !g.Is4() {
+			if err != nil || !validDeviceIPv4(g) {
 				return fmt.Errorf("invalid gateway %q", n.Gateway)
 			}
-			if !netip.PrefixFrom(a, n.Prefix).Masked().Contains(g) {
+			if g == a {
+				return errors.New("gateway must differ from the camera address")
+			}
+			if isNetOrBroadcast(g, pfx) {
+				return errors.New("gateway is the network or broadcast address")
+			}
+			if !pfx.Contains(g) {
 				return errors.New("gateway is not in the subnet")
 			}
 		}
@@ -675,8 +722,14 @@ func (n *NetworkConfig) Validate() error {
 			return err
 		}
 	}
-	for _, d := range n.DNS {
-		if a, err := netip.ParseAddr(d); err != nil || !a.Is4() {
+	for i, d := range n.DNS {
+		d = strings.TrimSpace(d)
+		n.DNS[i] = d
+		if d == "" {
+			return errors.New("empty DNS server address")
+		}
+		a, err := netip.ParseAddr(d)
+		if err != nil || !a.Is4() || a.IsUnspecified() || a.IsMulticast() {
 			return fmt.Errorf("invalid DNS server %q", d)
 		}
 	}
@@ -725,53 +778,136 @@ func PrefixToMask(p int) string {
 	return net.IP(m).String()
 }
 
-// GetNetwork reads the current network configuration.
-func (c *Client) GetNetwork(ctx context.Context) (NetworkConfig, error) {
-	var d struct {
-		System struct {
-			Hostname struct {
-				UseDhcpHostname bool   `json:"useDhcpHostname"`
-				StaticHostname  string `json:"staticHostname"`
-				Hostname        string `json:"hostname"`
-			} `json:"hostname"`
-			Resolver struct {
-				UseDhcpResolverInfo bool     `json:"useDhcpResolverInfo"`
-				StaticNameServers   []string `json:"staticNameServers"`
-				NameServers         []string `json:"nameServers"`
-			} `json:"resolver"`
-		} `json:"system"`
-		Devices []struct {
-			Name string `json:"name"`
-			IPv4 struct {
-				ConfigurationMode           string `json:"configurationMode"`
-				StaticDefaultRouter         string `json:"staticDefaultRouter"`
-				DefaultRouter               string `json:"defaultRouter"`
-				StaticAddressConfigurations []struct {
-					Address      string `json:"address"`
-					PrefixLength int    `json:"prefixLength"`
-				} `json:"staticAddressConfigurations"`
-				Addresses []struct {
-					Address      string `json:"address"`
-					PrefixLength int    `json:"prefixLength"`
-				} `json:"addresses"`
-			} `json:"IPv4"`
-			IPv6 struct {
-				Addresses []struct {
-					Address string `json:"address"`
-				} `json:"addresses"`
-			} `json:"IPv6"`
-		} `json:"devices"`
-	}
+// networkDeviceInfo is one entry of getNetworkInfo. It is kept separate so interface
+// matching and configuration parsing share the same structure.
+type networkDeviceInfo struct {
+	Name string `json:"name"`
+	IPv4 struct {
+		ConfigurationMode           string `json:"configurationMode"`
+		StaticDefaultRouter         string `json:"staticDefaultRouter"`
+		DefaultRouter               string `json:"defaultRouter"`
+		StaticAddressConfigurations []struct {
+			Address      string `json:"address"`
+			PrefixLength int    `json:"prefixLength"`
+		} `json:"staticAddressConfigurations"`
+		Addresses []struct {
+			Address      string `json:"address"`
+			PrefixLength int    `json:"prefixLength"`
+		} `json:"addresses"`
+	} `json:"IPv4"`
+	IPv6 struct {
+		Addresses []struct {
+			Address string `json:"address"`
+		} `json:"addresses"`
+	} `json:"IPv6"`
+}
+
+// networkInfo is the subset of getNetworkInfo we need for interface selection.
+type networkInfo struct {
+	System struct {
+		Hostname struct {
+			UseDhcpHostname bool   `json:"useDhcpHostname"`
+			StaticHostname  string `json:"staticHostname"`
+			Hostname        string `json:"hostname"`
+		} `json:"hostname"`
+		Resolver struct {
+			UseDhcpResolverInfo bool     `json:"useDhcpResolverInfo"`
+			StaticNameServers   []string `json:"staticNameServers"`
+			NameServers         []string `json:"nameServers"`
+		} `json:"resolver"`
+	} `json:"system"`
+	Devices []networkDeviceInfo `json:"devices"`
+}
+
+func (c *Client) fetchNetworkInfo(ctx context.Context) (networkInfo, error) {
+	var d networkInfo
 	err := c.jsonCall(ctx, "network_settings.cgi", "getNetworkInfo", nil, true, &d)
+	return d, err
+}
+
+func (c *Client) targetAddresses() []string {
+	out := []string{}
+	for _, a := range []string{c.RemoteHost(), c.host} {
+		if a != "" {
+			if ip, err := netip.ParseAddr(a); err == nil {
+				a = ip.WithZone("").String()
+			}
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func networkDeviceMatches(dev networkDeviceInfo, targets []string) bool {
+	for _, a := range dev.IPv4.Addresses {
+		if slices.Contains(targets, a.Address) {
+			return true
+		}
+	}
+	for _, a := range dev.IPv4.StaticAddressConfigurations {
+		if slices.Contains(targets, a.Address) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) GetNetwork(ctx context.Context) (NetworkConfig, error) {
+	return c.GetNetworkInterface(ctx, "")
+}
+
+// GetNetworkInterface reads the configuration of one interface. With an empty name the
+// interface used to reach the camera is selected; several equally matching interfaces
+// are reported as ErrNetworkInterfaceAmbiguous together with NetworkInterfaces.
+func (c *Client) GetNetworkInterface(ctx context.Context, name string) (NetworkConfig, error) {
+	d, err := c.fetchNetworkInfo(ctx)
 	if errors.Is(err, ErrNotSupported) {
+		if name != "" && name != "eth0" {
+			return NetworkConfig{}, fmt.Errorf("network interface %q not found", name)
+		}
 		return c.getNetworkLegacy(ctx)
 	}
 	if err != nil {
 		return NetworkConfig{}, err
 	}
-	cfg := NetworkConfig{DHCP: true, Prefix: 24, DeviceName: "eth0"}
-	if len(d.Devices) > 0 {
-		dev := d.Devices[0]
+	names := make([]string, 0, len(d.Devices))
+	for _, dev := range d.Devices {
+		if dev.Name != "" {
+			names = append(names, dev.Name)
+		}
+	}
+	selected := -1
+	if name != "" {
+		for i, dev := range d.Devices {
+			if dev.Name == name {
+				selected = i
+				break
+			}
+		}
+		if selected < 0 {
+			return NetworkConfig{}, fmt.Errorf("network interface %q not found", name)
+		}
+	} else if len(d.Devices) > 0 {
+		targets := c.targetAddresses()
+		for i, dev := range d.Devices {
+			if networkDeviceMatches(dev, targets) {
+				selected = i
+				break
+			}
+		}
+		if selected < 0 {
+			if len(d.Devices) > 1 {
+				return NetworkConfig{NetworkInterfaces: names},
+					fmt.Errorf("%w: choose one of %s", ErrNetworkInterfaceAmbiguous, strings.Join(names, ", "))
+			}
+			selected = 0
+		}
+	}
+	cfg := NetworkConfig{DHCP: true, Prefix: 24, DeviceName: "eth0", NetworkInterfaces: names}
+	if selected >= 0 && selected < len(d.Devices) {
+		dev := d.Devices[selected]
 		v4 := dev.IPv4
 		if dev.Name != "" {
 			cfg.DeviceName = dev.Name
@@ -825,28 +961,35 @@ func (c *Client) SetNetwork(ctx context.Context, cfg NetworkConfig) error {
 		return c.setNetworkLegacy(ctx, cfg)
 	}
 	if err := c.setHostname(ctx, cfg); err != nil {
-		return err
+		return fmt.Errorf("hostname: %w", err)
 	}
 	res := map[string]any{"useDhcpResolverInfo": cfg.DNSFromDHCP}
 	if !cfg.DNSFromDHCP {
 		res["staticNameServers"] = nonNil(cfg.DNS)
 	}
 	if err := c.jsonCall(ctx, "network_settings.cgi", "setResolverConfiguration", res, true, nil); err != nil {
-		return err
+		return fmt.Errorf("DNS settings: %w", err)
 	}
 	// Before the IPv4 address: the connection may not survive the change.
 	if cfg.IPv6 != nil {
 		if err := c.setIPv6(ctx, *cfg.IPv6); err != nil {
-			return err
+			return fmt.Errorf("IPv6 setting: %w", err)
 		}
 	}
-	p := map[string]any{"deviceName": cfg.DeviceName, "configurationMode": "dhcp"}
+	deviceName := cfg.DeviceName
+	if deviceName == "" {
+		deviceName = "eth0"
+	}
+	p := map[string]any{"deviceName": deviceName, "configurationMode": "dhcp"}
 	if !cfg.DHCP {
 		p["configurationMode"] = "static"
 		p["staticDefaultRouter"] = cfg.Gateway
 		p["staticAddressConfigurations"] = []map[string]any{{"address": cfg.Address, "prefixLength": cfg.Prefix}}
 	}
-	return ignoreDisconnect(c.jsonCall(ctx, "network_settings.cgi", "setIPv4AddressConfiguration", p, true, nil))
+	if err := ignoreDisconnect(c.jsonCall(ctx, "network_settings.cgi", "setIPv4AddressConfiguration", p, true, nil)); err != nil {
+		return fmt.Errorf("IPv4 address: %w", err)
+	}
+	return nil
 }
 
 // setHostname sets the hostname and checks whether the device applied it. Some AXIS OS 9
@@ -1195,14 +1338,23 @@ func (c *Client) FactoryReset(ctx context.Context, keepNetwork bool) error {
 }
 
 func ignoreDisconnect(err error) error {
-	if err == nil || errors.Is(err, io.EOF) || strings.Contains(err.Error(), "connection reset") {
+	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	// A read timeout after sending the request is expected when the device reboots
-	// before answering. A dial/write timeout means the request may never have arrived.
+	// before answering. A dial/write error means the request may never have arrived.
 	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "read" {
-		return nil
+	if errors.As(err, &op) {
+		if op.Op == "read" {
+			return nil
+		}
+		return err
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil // the server closed the connection while sending the reply
 	}
 	return err
 }

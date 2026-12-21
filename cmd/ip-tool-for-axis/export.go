@@ -6,7 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -57,8 +56,6 @@ func (w *window) onExport() {
 		}
 		if err != nil {
 			w.toast("Device list not saved: " + err.Error())
-			return
 		}
-		w.toast(fmt.Sprintf("%d device(s) exported", len(devs)))
 	})
 }

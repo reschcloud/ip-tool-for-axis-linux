@@ -145,7 +145,11 @@ func ReachHint(ip, iface string, used []string) (h NoRouteHint, ok bool) {
 		bits = 16
 	}
 	h.Subnet = netip.PrefixFrom(a, bits).Masked()
-	h.Address = aliasAddress(h.Subnet, a, avoid)
+	var found bool
+	h.Address, found = aliasAddress(h.Subnet, a, avoid)
+	if !found {
+		return NoRouteHint{}, false
+	}
 	h.Iface = iface
 	if h.Iface == "" {
 		h.Iface = IfaceForIP(a.String())
@@ -161,16 +165,15 @@ func ReachHint(ip, iface string, used []string) (h NoRouteHint, ok bool) {
 func (h NoRouteHint) CIDR() string { return fmt.Sprintf("%s/%d", h.Address, h.Subnet.Bits()) }
 
 // aliasAddress picks an unused-looking host address in prefix (highest usable first).
-func aliasAddress(prefix netip.Prefix, device netip.Addr, avoid []string) netip.Addr {
+func aliasAddress(prefix netip.Prefix, device netip.Addr, avoid []string) (netip.Addr, bool) {
 	b := prefix.Addr().As4()
-	cand := netip.AddrFrom4(b)
 	for o := 250; o >= 200; o-- {
 		b[3] = byte(o)
-		cand = netip.AddrFrom4(b)
+		cand := netip.AddrFrom4(b)
 		if cand == device || slices.Contains(avoid, cand.String()) {
 			continue
 		}
-		return cand
+		return cand, true
 	}
-	return cand
+	return netip.Addr{}, false
 }

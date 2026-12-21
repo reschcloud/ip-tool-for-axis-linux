@@ -73,6 +73,26 @@ func (c *Client) stream(ctx context.Context, q url.Values, frame func([]byte)) e
 
 // maxFrame limits the size of a single JPEG.
 const maxFrame = 16 << 20
+const maxStreamLine = 64 << 10
+
+// readLineLimited reads through the next newline without allowing an unbounded line.
+func readLineLimited(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(line)+len(frag) > limit {
+			return nil, errors.New("stream line too large")
+		}
+		line = append(line, frag...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			return line, err
+		}
+		return line, nil
+	}
+}
 
 // readMJPEG splits a multipart/x-mixed-replace body into JPEG frames. Unlike
 // mime/multipart it uses the Content-Length of each part (Axis always sends it), so a
@@ -100,8 +120,8 @@ func readMJPEG(ctx context.Context, ctype string, body io.Reader, frame func([]b
 	for {
 		if !atPart {
 			for {
-				line, err := br.ReadSlice('\n')
-				if err != nil && err != bufio.ErrBufferFull {
+				line, err := readLineLimited(br, maxStreamLine)
+				if err != nil {
 					return fail(err)
 				}
 				if isDelim(line) {
@@ -112,11 +132,11 @@ func readMJPEG(ctx context.Context, ctype string, body io.Reader, frame func([]b
 		atPart = false
 		size := -1
 		for {
-			line, err := br.ReadString('\n')
+			raw, err := readLineLimited(br, maxStreamLine)
 			if err != nil {
 				return fail(err)
 			}
-			line = strings.TrimSpace(line)
+			line := strings.TrimSpace(string(raw))
 			if line == "" {
 				break
 			}
@@ -133,7 +153,7 @@ func readMJPEG(ctx context.Context, ctype string, body io.Reader, frame func([]b
 		} else { // no length: read up to the next boundary
 			var buf bytes.Buffer
 			for {
-				line, err := br.ReadBytes('\n')
+				line, err := readLineLimited(br, maxFrame)
 				if err != nil {
 					return fail(err)
 				}

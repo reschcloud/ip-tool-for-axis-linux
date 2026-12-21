@@ -220,13 +220,13 @@ in the Ping cell distinguishes local vs routed per family, and the Ping tooltip 
 used. DNS failures show "Hostname not resolved"; reachable non-VAPIX targets show "No VAPIX
 response". See ADR 0006.
 
-Device list (ADR 0017): no horizontal scrolling – fixed widths for fixed-content columns, Model/
+Device list (ADRs 0017 and 0018): no horizontal scrolling – fixed widths for fixed-content columns, Model/
 Hostname/IPv6/Status expand with a minimum; Interface is hidden by default (column header context
 menu, `showInterface` setting). The route symbol sits at the right of the Ping cell (fork =
 via router, warning triangle = "Different subnet", own tooltip). Hostname, IPv4 and IPv6 are
-links (single click on the text, second click of a double-click ignored; link-local IPv6 copies
-the URL with `%25`-encoded zone instead of opening it); a row double-click/Enter opens the network
-settings. After login the camera's own IPv6 list (`getNetworkInfo`) is kept in
+links (single click on the text, second click of a double-click ignored). Link-local IPv6 opens
+through local forwarding. A row double-click/Enter opens the network settings. After login the
+camera's own IPv6 list (`getNetworkInfo`) is kept in
 `Device.IPv6Reported` – display only, never dialed; for a routed camera without another IPv6
 address the IPv6 cell shows its link-local address dimmed (`UnusableLinkLocal`), not as a link,
 with a tooltip that link-local is not routed. Clickable statuses look like links; on a selected row links use the normal foreground
@@ -237,9 +237,13 @@ Help (`help.go`, ADR 0016): an in-app window with a searchable topic sidebar (F1
 Ctrl+? opens the shortcuts topic). **Keep it in step with the menus, the action bar, the columns
 and the shortcuts** – change the help in the same commit.
 
-Manually added cameras can be removed with a right-click on the row (context menu,
-`manualSpecFor` maps the device back to the stored entry; the whole entry is removed, e.g. a
+Right-click a row to copy hostnames, IP addresses or web URLs (link-local URLs retain the
+`%25`-encoded zone when known). Manually added cameras can also be removed from this menu
+(`ManualSpecFor` maps the device back to the stored entry; the whole entry is removed, e.g. a
 range). The "Manual cameras" dialog keeps its remove buttons.
+
+Use toasts only for errors, including failed actions or validation; routine successes are silent.
+Keep actionable controls (such as stopping Identify) out of toasts.
 
 Cameras in a foreign subnet are found (mDNS/SSDP are link-local multicast) but unreachable:
 `enrich` sets `Device.NoRouteIPv4` only for mDNS/SSDP results whose IPv4 is outside every local
@@ -314,6 +318,7 @@ Read the ADRs before changing fundamental behavior. Index:
 - [0015 – certificate check for display](docs/adr/0015-certificate-check-for-display.md)
 - [0016 – in-app help](docs/adr/0016-in-app-help.md)
 - [0017 – device list links and layout](docs/adr/0017-device-list-links-and-layout.md)
+- [0018 – open and copy camera addresses](docs/adr/0018-open-and-copy-camera-addresses.md)
 
 ## Conventions
 

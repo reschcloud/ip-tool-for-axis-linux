@@ -258,10 +258,17 @@ func discover(ctx context.Context, t string, manual []string) ([]*axis.Device, e
 		}
 		break
 	}
-	time.Sleep(300 * time.Millisecond)
+	cancel()
+	disc.Wait()
 	mu.Lock()
 	defer mu.Unlock()
-	return reg.All(), ctx.Err()
+	list := reg.All()
+	out := make([]*axis.Device, 0, len(list))
+	for _, d := range list {
+		copy := *d
+		out = append(out, &copy)
+	}
+	return out, ctx.Err()
 }
 
 // ---------------------------------------------------------------- info

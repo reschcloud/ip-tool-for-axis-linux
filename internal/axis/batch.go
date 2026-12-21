@@ -46,6 +46,9 @@ type BatchSettings struct {
 	Order string // order of IP assignment: "serial" (default), "ip", "name"
 }
 
+// ErrCancelled marks devices skipped because the batch was cancelled between devices.
+var ErrCancelled = errors.New("cancelled")
+
 // Assignment is the planned target state of a device.
 type Assignment struct {
 	Device   Device
@@ -74,9 +77,26 @@ func SortDevices(devs []Device, order string) {
 	sort.SliceStable(devs, func(i, j int) bool { return less(key(devs[i]), key(devs[j])) })
 }
 
+// ValidateBatchSettings checks all shared values before a batch starts writing anything.
+func ValidateBatchSettings(s BatchSettings) error {
+	if !s.SetNetwork {
+		return nil
+	}
+	n := NetworkConfig{Address: s.StartIP, Prefix: s.Prefix, Gateway: s.Gateway,
+		HostnameFromDHCP: true, DNS: s.DNS, DHCP: s.DHCP}
+	if s.DHCP {
+		n.Address, n.Prefix, n.Gateway = "", 0, ""
+		n.DHCP = true
+	}
+	return n.Validate()
+}
+
 // PlanBatch distributes IP addresses and hostnames to devs. all are all known devices
 // on the network (for conflict checks); devs may be contained in it.
 func PlanBatch(devs []Device, s BatchSettings, all []Device) ([]Assignment, error) {
+	if err := ValidateBatchSettings(s); err != nil {
+		return nil, err
+	}
 	devs = append([]Device(nil), devs...)
 	SortDevices(devs, s.Order)
 	as := make([]Assignment, len(devs))
@@ -99,8 +119,8 @@ func PlanBatch(devs []Device, s BatchSettings, all []Device) ([]Assignment, erro
 			mine[d.Key()] = true
 		}
 		for _, d := range all {
-			if d.IP != "" && !mine[d.Key()] {
-				taken[d.IP] = true
+			if ip := d.IPv4(); ip != "" && !mine[d.Key()] {
+				taken[ip] = true
 			}
 		}
 		if s.Gateway != "" {
@@ -181,8 +201,8 @@ func CheckAssignments(as []Assignment, s BatchSettings, all []Device) {
 	}
 	owner := map[string]Device{}
 	for _, d := range all {
-		if d.IP != "" {
-			owner[d.IP] = d
+		if ip := d.IPv4(); ip != "" {
+			owner[ip] = d
 		}
 	}
 	ips, hosts := map[string]int{}, map[string]int{}
@@ -393,15 +413,25 @@ type BatchResult struct {
 // stop the others. progress is called from this goroutine.
 func RunBatch(ctx context.Context, as []Assignment, s BatchSettings, progress func(BatchEvent)) []BatchResult {
 	res := make([]BatchResult, len(as))
+	if err := ValidateBatchSettings(s); err != nil {
+		for i, a := range as {
+			res[i].Assignment = a
+			res[i].Err = err
+			progress(BatchEvent{Index: i, Done: true, Err: err})
+		}
+		return res
+	}
 	for i, a := range as {
 		res[i].Assignment = a
 		if ctx.Err() != nil {
-			res[i].Err = errors.New("cancelled")
+			res[i].Err = ErrCancelled
 			progress(BatchEvent{Index: i, Done: true, Err: res[i].Err})
 			continue
 		}
 		step := func(name string) { progress(BatchEvent{Index: i, Step: name}) }
-		dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		// Cancellation stops between devices: never abort a device while credentials,
+		// network settings or NTP may already be half applied.
+		dctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		err := configureOne(dctx, a, s, step)
 		cancel()
 		res[i].Err = err
@@ -416,6 +446,7 @@ func configureOne(ctx context.Context, a Assignment, s BatchSettings, step func(
 		return errors.New("device has no reachable address")
 	}
 	anon := d.Client("", "")
+	defer anon.CloseIdleConnections()
 	needs, err := anon.NeedsInitialUser(ctx)
 	if errors.Is(err, ErrSetupUnknown) {
 		needs, err = false, nil // cannot be determined → log in; fails with ErrNoUser if necessary
@@ -443,6 +474,7 @@ func configureOne(ctx context.Context, a Assignment, s BatchSettings, step func(
 		return errors.New("no credentials for this device")
 	}
 	c := d.Client(user, pass)
+	defer c.CloseIdleConnections()
 	step("Login")
 	if err := c.CheckLogin(ctx); err != nil {
 		return fmt.Errorf("login: %w", err)

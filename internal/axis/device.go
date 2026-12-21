@@ -32,7 +32,8 @@ type Device struct {
 	HTTPSPort        int      // HTTPS port from a manual URL (0 = 443)
 	ResolvedIPv4     string   // IPv4 address behind a hostname (IP stays the hostname)
 	IPv6             []string // all known IPv6 addresses (without zone); display: PreferredIPv6
-	IPv6Other        []string // updates only: IPv6 addresses from mDNS/DNS/manual
+	IPv6Other        []string // updates only: IPv6 addresses from mDNS/manual
+	IPv6DNS          []string // updates only: complete DNS result for a resolved hostname
 	IPv6Neighbor     []string // updates only: last complete neighbor-table list
 	IPv6Reported     []string // IPv6 addresses the device reports itself (login); display only, never dialed
 	IPv6ReportedSet  bool     // updates only: IPv6Reported is the complete current list
@@ -146,7 +147,7 @@ func (d *Device) Merge(u Device) {
 			d.NoRouteIPv4, d.NoRouteIPv4Known = false, false
 			d.ResolveFailed, d.ResolveKnown = false, false
 			d.IPv6 = nil
-			d.IPv6Other, d.IPv6Neighbor = nil, nil
+			d.IPv6Other, d.IPv6DNS, d.IPv6Neighbor = nil, nil, nil
 			if a, err := netip.ParseAddr(u.IP); err == nil && a.Is6() && !a.Is4In6() && !u.IPv6Full {
 				d.IPv6Other = []string{a.WithZone("").String()}
 			}
@@ -160,28 +161,42 @@ func (d *Device) Merge(u Device) {
 	if u.HTTPSPort != 0 {
 		d.HTTPSPort = u.HTTPSPort
 	}
-	set(&d.ResolvedIPv4, u.ResolvedIPv4)
+	// Address resolution is a complete result: an empty answer removes stale DNS
+	// addresses instead of leaving old values in the list forever.
+	oldDNS := d.IPv6DNS
+	if u.ResolveKnown {
+		d.ResolvedIPv4 = u.ResolvedIPv4
+		d.IPv6DNS = slices.Clone(u.IPv6)
+		d.Iface = u.Iface
+		if u.ResolvedIPv4 == "" && len(u.IPv6) == 0 {
+			d.PingAddr = ""
+		}
+	} else {
+		set(&d.ResolvedIPv4, u.ResolvedIPv4)
+	}
 	// State information only applies to the address it was determined for.
 	sameAddr := u.IP == "" || u.IP == d.IP
 	set(&d.Name, u.Name)
 	set(&d.Iface, u.Iface)
-	// IPv6 addresses come from mDNS/DNS/manual (incremental) and from the neighbor
-	// table (complete list). The neighbor list must not remove mDNS/DNS addresses.
+	// IPv6 addresses come from mDNS/manual (incremental), DNS (complete results),
+	// and the neighbor table (complete list). The neighbor list must not remove
+	// mDNS/DNS addresses.
 	for _, a := range d.IPv6 {
-		if !slices.Contains(d.IPv6Other, a) && !slices.Contains(d.IPv6Neighbor, a) {
+		if !slices.Contains(d.IPv6Other, a) && !slices.Contains(oldDNS, a) &&
+			!slices.Contains(d.IPv6DNS, a) && !slices.Contains(d.IPv6Neighbor, a) {
 			d.IPv6Other = append(d.IPv6Other, a)
 		}
 	}
 	if u.IPv6Full {
 		d.IPv6Neighbor = slices.Clone(u.IPv6)
-	} else {
+	} else if !u.ResolveKnown {
 		for _, a := range u.IPv6 {
 			if !slices.Contains(d.IPv6Other, a) {
 				d.IPv6Other = append(d.IPv6Other, a)
 			}
 		}
 	}
-	d.IPv6 = mergeIPv6(d.IPv6Other, d.IPv6Neighbor)
+	d.IPv6 = mergeIPv6(d.IPv6Other, d.IPv6DNS, d.IPv6Neighbor)
 	if u.IPv6ReportedSet {
 		d.IPv6Reported = slices.Clone(u.IPv6Reported)
 	}
@@ -388,11 +403,10 @@ const (
 	ViaIPv6
 )
 
-// WebLink returns the URL of the web interface via exactly one address of the device. copyOnly
-// is true for a link-local IPv6 address: the URL carries the interface (zone), and browsers
-// cannot be launched with it – it can only be pasted. url is "" if the device has no such
-// address.
-func (d Device) WebLink(via WebVia) (url string, copyOnly bool) {
+// WebLink returns the URL of the web interface via exactly one address of the device.
+// Link-local IPv6 requires local forwarding to launch a browser, but the original URL
+// can still be copied. url is "" if the device has no such address.
+func (d Device) WebLink(via WebVia) (url string, needsForwarding bool) {
 	var host string
 	switch via {
 	case ViaHostname:

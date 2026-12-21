@@ -24,3 +24,4 @@ gets a new ADR that supersedes the old one.
 | [0015](0015-certificate-check-for-display.md) | Check the HTTPS certificate against the host name, for display only | accepted |
 | [0016](0016-in-app-help.md) | Help as an in-app window, not Mallard/Yelp | accepted |
 | [0017](0017-device-list-links-and-layout.md) | Device list: links to the web interface, route symbol in the Ping cell, fitted columns (Route column of 0005/0010 superseded) | accepted |
+| [0018](0018-open-and-copy-camera-addresses.md) | Open camera addresses on click; copy addresses and URLs from the row context menu (link-local click behavior of 0017 superseded) | accepted |

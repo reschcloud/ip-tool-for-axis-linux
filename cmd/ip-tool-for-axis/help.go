@@ -73,12 +73,13 @@ func helpTopics() []helpTopic {
 				"or hide the Interface column. Select several devices with Ctrl-click or " +
 				"Shift-click."},
 			{"Hostname, IPv4 and IPv6 address", "Links: a click opens the web interface via " +
-				"exactly this address. Browsers cannot open a link-local IPv6 address (fe80::…) " +
-				"directly: the URL including the interface is copied instead, to paste into the " +
-				"browser. Right-click › Open website via IPv6 forwards it through a local port " +
-				"instead. A dimmed fe80::… address is one the camera reports after login while " +
+				"that address. Link-local IPv6 addresses (fe80::…) open through a local port " +
+				"because browsers cannot open them directly. An IPv4 address in a different " +
+				"subnet opens the connection hint instead. A dimmed fe80::… address is one " +
+				"the camera reports after login while " +
 				"it is reached through a router: link-local addresses are not routed, so it is " +
-				"shown for information only."},
+				"shown for information only. Links can also be focused with Tab and opened with " +
+				"Enter or Space; the row context menu is available with Menu or Shift+F10."},
 			{"Firmware", "An arrow and a version number mean axis.com offers newer firmware for " +
 				"this model."},
 			{"Ping", "Response time of the ping every 2 seconds; “no reply” means the device " +
@@ -89,8 +90,8 @@ func helpTopics() []helpTopic {
 				"name, grey = HTTPS with a certificate that is not (e.g. self-signed; still " +
 				"encrypted), red = unencrypted HTTP."},
 			{"Double-click and context menu", "A double-click on a row (or Enter) opens the " +
-				"network settings. The context menu (right-click) opens the web interface via " +
-				"IPv6 and removes manually added cameras from the list."},
+				"network settings. Right-click a row to copy the hostname, IP addresses or " +
+				"web URLs, open the web interface via IPv6, or remove a manually added camera."},
 		}},
 		{id: "status", group: "Topics", title: "Status", icon: "dialog-information-symbolic", items: []helpItem{
 			{"Status", "Logged in, Not logged in, No password set (factory state), Wrong " +
@@ -109,7 +110,8 @@ func helpTopics() []helpTopic {
 		}},
 		{id: "actions", group: "Topics", title: "Device actions", icon: "emblem-system-symbolic", items: []helpItem{
 			{"Open website", "Opens the camera's web interface in the default browser."},
-			{"Identify", "Makes the camera's LED flash, to find it on site."},
+			{"Identify", "Makes the camera's LED flash, to find it on site. The dialog lets " +
+				"you stop it early on supported firmware."},
 			{"Log in", "Click “Not logged in” to enter user name and password. Credentials are " +
 				"kept in memory only while the app runs. Buttons with a lock need a login and " +
 				"ask for it by themselves."},

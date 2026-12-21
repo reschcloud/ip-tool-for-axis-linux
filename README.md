@@ -139,7 +139,7 @@ Settings on the cameras themselves stay as you configured them.
 | IPv6 address and interface | Avahi + kernel neighbor table; link-local preferred, EUI-64 from the MAC |
 | VAPIX over IPv6 | IPv6 first, IPv4 as fallback (whichever answers); HTTPS detection uses the same path |
 | Camera in a foreign subnet | detected from mDNS/SSDP, marked as "Different subnet", copyable `ip addr add` hint |
-| Open web interface via an address | hostname, IPv4 and IPv6 are links; a link-local IPv6 URL is copied for pasting, right-click → "Open website via IPv6" forwards it locally (browsers can't open `fe80::…%iface` URLs) |
+| Open or copy a camera address | click the hostname, IPv4 or IPv6 link to open the web interface (link-local IPv6 uses a local forwarding port); right-click the row to copy an address or URL |
 | Certificate at a glance | lock in the "Connection" column: green = valid for the host name, grey = not verifiable (e.g. self-signed), red = HTTP |
 | Help | in-app help with search (F1, menu → "Help") |
 | Detect factory state / initial password | `systemready.cgi`, `pwdgrp.cgi` |

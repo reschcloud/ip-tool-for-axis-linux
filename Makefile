@@ -18,18 +18,26 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 APP_ID  := io.github.reschcloud.iptoolforaxis
 BIN     := build/ip-tool-for-axis build/ip-tool-for-axis-cli
+VERSION_STAMP := build/.version
 
 .PHONY: all build gui cli test install install-app uninstall \
-        packages flatpak clean
+        packages flatpak clean FORCE
 
 all: build
 build: $(BIN)
 
-build/ip-tool-for-axis: $(shell find cmd/ip-tool-for-axis internal -name '*.go') go.mod
+build/ip-tool-for-axis: $(shell find cmd/ip-tool-for-axis internal -name '*.go') go.mod $(VERSION_STAMP)
 	go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o $@ ./cmd/ip-tool-for-axis
 
-build/ip-tool-for-axis-cli: $(shell find cmd/ip-tool-for-axis-cli internal -name '*.go') go.mod
+build/ip-tool-for-axis-cli: $(shell find cmd/ip-tool-for-axis-cli internal -name '*.go') go.mod $(VERSION_STAMP)
 	CGO_ENABLED=0 go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o $@ ./cmd/ip-tool-for-axis-cli
+
+# Rebuild when the Git tag (and therefore VERSION) changes.
+$(VERSION_STAMP): FORCE
+	@mkdir -p build
+	@printf '%s\n' '$(VERSION)' | cmp -s - $@ || printf '%s\n' '$(VERSION)' > $@
+
+FORCE:
 
 gui: build/ip-tool-for-axis
 cli: build/ip-tool-for-axis-cli

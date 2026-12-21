@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
@@ -53,6 +54,9 @@ func (w *window) checkFirmware(key string) {
 	hk := fwHintKey(d)
 	if _, done := fwHints[hk]; done {
 		return
+	}
+	if len(fwHints) >= 512 {
+		clear(fwHints)
 	}
 	fwHints[hk] = "" // running/checked
 	model, fw := d.Model, d.Firmware
@@ -154,26 +158,31 @@ func (r *fwRow) target() int {
 }
 
 type fwDialog struct {
-	w       *window
-	dlg     *formDialog
-	rows    []*fwRow
-	account *adw.ActionRow
-	accBtn  *gtk.Button
-	factory *adw.ComboRow
-	file    string
-	fileRow *adw.ActionRow
-	notes   *gtk.Box // Axis's cautions for the chosen versions (AXIS OS 12/13, LTS path)
-	session axis.MyAxisSession
-	signed  bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	running int
+	w            *window
+	dlg          *formDialog
+	rows         []*fwRow
+	account      *adw.ActionRow
+	accBtn       *gtk.Button
+	factory      *adw.ComboRow
+	file         string
+	fileRow      *adw.ActionRow
+	notes        *gtk.Box // Axis's cautions for the chosen versions (AXIS OS 12/13, LTS path)
+	session      axis.MyAxisSession
+	signed       bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	running      int
+	deviceActive atomic.Int32 // firmware handed to a device: dialog cannot be closed/cancelled
 }
 
 func (w *window) onFirmware() {
+	w.onFirmwareFor(w.selectedDevices()...)
+}
+
+func (w *window) onFirmwareFor(devices ...*axis.Device) {
 	var devs []*axis.Device
-	for _, d := range w.selectedDevices() {
-		if d.Online && d.IP != "" {
+	for _, d := range devices {
+		if d != nil && d.Online && d.IP != "" {
 			devs = append(devs, d)
 		}
 	}
@@ -187,7 +196,13 @@ func (w *window) onFirmware() {
 	f.dlg.SetContentHeight(620)
 	f.dlg.apply.SetSensitive(false)
 	f.dlg.apply.ConnectClicked(f.start)
-	f.dlg.ConnectClosed(func() { f.cancel() })
+	f.dlg.ConnectClosed(func() {
+		// During download closing cancels it; once firmware has been handed to a
+		// camera, deviceActive blocks closing so this must not cancel that phase.
+		if f.deviceActive.Load() == 0 {
+			f.cancel()
+		}
+	})
 
 	// account
 	f.account = adw.NewActionRow()
@@ -261,6 +276,26 @@ func (w *window) onFirmware() {
 
 func (f *fwDialog) toast(msg string) { f.dlg.toast(msg) }
 
+// updateCancelState labels the button according to the current phase. During download a
+// cancel is safe; while firmware is being written to a camera or the camera is installing
+// it, closing the dialog could leave the user without any status, so it is blocked.
+func (f *fwDialog) updateCancelState() {
+	if f.dlg == nil || f.dlg.closed {
+		return
+	}
+	if f.deviceActive.Load() > 0 {
+		f.dlg.setCancellable(false)
+		if f.dlg.cancel != nil {
+			f.dlg.cancel.SetLabel("Installing …")
+		}
+		return
+	}
+	f.dlg.setCancellable(true)
+	if f.dlg.cancel != nil {
+		f.dlg.cancel.SetLabel("Cancel")
+	}
+}
+
 func (f *fwDialog) updateAccount() {
 	switch {
 	case f.signed:
@@ -299,7 +334,6 @@ func (f *fwDialog) signIn(then func()) {
 	ok := myAxisLogin(f.dlg, fwCatalog, func(s axis.MyAxisSession) {
 		f.session, f.signed = s, true
 		f.updateAccount()
-		f.toast("Signed in to My Axis")
 		if then != nil {
 			then()
 		}
@@ -357,7 +391,9 @@ func (f *fwDialog) loadRow(r *fwRow) {
 	async(func() (fwInfo, error) {
 		ctx, cancel := context.WithTimeout(f.ctx, 40*time.Second)
 		defer cancel()
-		return loadFirmwareInfo(ctx, snap.Client(c[0], c[1]))
+		client := snap.Client(c[0], c[1])
+		defer client.CloseIdleConnections()
+		return loadFirmwareInfo(ctx, client)
 	}, func(fi fwInfo) {
 		if f.ctx.Err() == nil {
 			f.showInfo(r, fi)
@@ -558,7 +594,36 @@ func (f *fwDialog) start() {
 }
 
 // downloads of the same file run only once (the second one finds it in the cache)
-var dlLocks sync.Map
+type downloadLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	downloadLocksMu sync.Mutex
+	downloadLocks   = map[string]*downloadLock{}
+)
+
+func lockDownload(key string) func() {
+	downloadLocksMu.Lock()
+	l := downloadLocks[key]
+	if l == nil {
+		l = &downloadLock{}
+		downloadLocks[key] = l
+	}
+	l.refs++
+	downloadLocksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		downloadLocksMu.Lock()
+		l.refs--
+		if l.refs == 0 && downloadLocks[key] == l {
+			delete(downloadLocks, key)
+		}
+		downloadLocksMu.Unlock()
+	}
+}
 
 func (f *fwDialog) run(r *fwRow) {
 	t := r.target()
@@ -592,11 +657,18 @@ func (f *fwDialog) run(r *fwRow) {
 		})
 	}
 	progress := func(what string) func(done, total int64) {
+		var last time.Time
 		return func(done, total int64) {
-			if total > 0 {
-				p := float64(done) / float64(total)
-				set(fmt.Sprintf("%s … %d %%", what, int(p*100)), p)
+			if total <= 0 {
+				return
 			}
+			now := time.Now()
+			if !last.IsZero() && now.Sub(last) < 100*time.Millisecond {
+				return
+			}
+			last = now
+			p := float64(done) / float64(total)
+			set(fmt.Sprintf("%s … %d %%", what, int(p*100)), p)
 		}
 	}
 	back := false // the device answers again with the new firmware
@@ -610,16 +682,28 @@ func (f *fwDialog) run(r *fwRow) {
 				if err != nil {
 					return err
 				}
-				mu, _ := dlLocks.LoadOrStore(ff.SHA256, &sync.Mutex{})
-				mu.(*sync.Mutex).Lock()
+				unlock := lockDownload(ff.SHA256)
 				set("Downloading "+ff.Name+" …", 0)
 				path, err = fwCatalog.Download(f.ctx, ff, session, progress("Downloading "+ff.Version.String()))
-				mu.(*sync.Mutex).Unlock()
+				unlock()
 				if err != nil {
 					return err
 				}
+				if err := f.ctx.Err(); err != nil {
+					return err
+				}
+			}
+			if err := f.ctx.Err(); err != nil {
+				return err
 			}
 			c := snap.Client(creds[0], creds[1])
+			defer c.CloseIdleConnections()
+			f.deviceActive.Add(1)
+			glib.IdleAdd(f.updateCancelState)
+			defer func() {
+				f.deviceActive.Add(-1)
+				glib.IdleAdd(f.updateCancelState)
+			}()
 			set("Uploading to the device …", 0)
 			newVer, err := c.UpgradeFirmware(f.ctx, path, factory, progress("Uploading"))
 			if err != nil {
@@ -642,12 +726,13 @@ func (f *fwDialog) run(r *fwRow) {
 				}
 			}()
 			defer close(stop)
+			set("Installing "+newVer+" – do not close the dialog", -1)
 			err = c.WaitForUpgrade(f.ctx, old, newVer, func(s axis.UpgradeStage) {
 				switch s {
 				case axis.StageInstalling:
 					set("Installing "+newVer+" …", -1)
 				case axis.StageRestarting:
-					set("Restarting …", -1)
+					set("Installing complete – waiting for the camera to restart …", -1)
 				}
 			})
 			if err != nil {
@@ -687,6 +772,7 @@ func (f *fwDialog) run(r *fwRow) {
 			delete(f.w.infoAt, r.key) // read the new firmware into the list
 			f.w.refreshInfo(r.key)
 			f.updateApply()
+			f.updateCancelState()
 		})
 	}()
 }

@@ -253,6 +253,21 @@ func (fc *FirmwareCatalog) list(ctx context.Context, path string) ([]listingEntr
 	}
 	page.at = time.Now()
 	fc.mu.Lock()
+	for k, old := range fc.cache {
+		if time.Since(old.at) >= catalogTTL {
+			delete(fc.cache, k)
+		}
+	}
+	if len(fc.cache) >= 256 {
+		var oldest string
+		var oldestAt time.Time
+		for k, old := range fc.cache {
+			if oldest == "" || old.at.Before(oldestAt) {
+				oldest, oldestAt = k, old.at
+			}
+		}
+		delete(fc.cache, oldest)
+	}
 	fc.cache[path] = page
 	fc.mu.Unlock()
 	return page.entries, nil
