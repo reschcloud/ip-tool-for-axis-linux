@@ -7,7 +7,8 @@
 #
 # Options (append after "sh -s --"):
 #   --uninstall     remove everything again
-#   --flatpak       Flatpak instead of system package (default on Silverblue/Bazzite & co.)
+#   --flatpak       Flatpak instead of system package (also default when already installed)
+#   --package       system package (rpm/deb/pacman) instead of Flatpak
 set -eu
 
 REPO="${IP_TOOL_FOR_AXIS_REPO:-reschcloud/ip-tool-for-axis-linux}"
@@ -15,12 +16,13 @@ BASE="https://github.com/$REPO/releases/latest/download"
 APP_ID=io.github.reschcloud.iptoolforaxis
 PKG=ip-tool-for-axis
 
-mode=install app=pkg
+mode=install app=pkg forced=
 for a in "$@"; do
   case "$a" in
     --uninstall) mode=uninstall ;;
-    --flatpak) app=flatpak ;;
-    -h|--help) sed -n '2,8p' "$0" 2>/dev/null || true; exit 0 ;;
+    --flatpak) app=flatpak; forced=flatpak ;;
+    --package) app=pkg; forced=pkg ;;
+    -h|--help) sed -n '2,11p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -34,10 +36,35 @@ elif command -v apt-get >/dev/null; then fam=apt
 elif command -v pacman >/dev/null; then fam=pacman
 else fam=unknown; fi
 
-case $fam in ostree|unknown) app=flatpak ;; esac
+flatpak_installed() {
+  command -v flatpak >/dev/null 2>&1 && flatpak info "$APP_ID" >/dev/null 2>&1
+}
+
+pkg_installed() {
+  case $fam in
+    dnf)    command -v rpm >/dev/null 2>&1 && rpm -q "$PKG" >/dev/null 2>&1 ;;
+    apt)    command -v dpkg-query >/dev/null 2>&1 &&
+            dpkg-query -W -f='${Status}' "$PKG" 2>/dev/null | grep -q 'install ok installed' ;;
+    pacman) command -v pacman >/dev/null 2>&1 && pacman -Q "$PKG" >/dev/null 2>&1 ;;
+    *)      return 1 ;;
+  esac
+}
+
+has_flatpak=0
+if flatpak_installed; then has_flatpak=1; fi
+has_pkg=0
+if pkg_installed; then has_pkg=1; fi
+
+if [ -z "$forced" ]; then
+  case $fam in ostree|unknown) app=flatpak ;; esac
+  # An existing Flatpak installation is updated in place, also on Fedora/Ubuntu/Arch.
+  if [ "$mode" = install ] && [ "$app" = pkg ] && [ "$has_flatpak" = 1 ]; then
+    app=flatpak
+  fi
+fi
 
 SUDO=""
-if [ "$app" = pkg ] || { [ "$mode" = uninstall ] && [ "$fam" != ostree ] && [ "$fam" != unknown ]; }; then
+if [ "$app" = pkg ] || { [ "$mode" = uninstall ] && [ "$has_pkg" = 1 ]; }; then
   if [ "$(id -u)" -eq 0 ]; then SUDO=""
   elif command -v sudo >/dev/null; then SUDO=sudo
   elif command -v run0 >/dev/null; then SUDO=run0
@@ -47,12 +74,14 @@ fi
 # ---------------------------------------------------------------- Uninstall
 if [ "$mode" = uninstall ]; then
   say "Removing IP Tool for AXIS (Linux) …"
-  case $fam in
-    dnf)    $SUDO dnf remove -y "$PKG" || true ;;
-    apt)    $SUDO apt-get remove -y "$PKG" || true ;;
-    pacman) $SUDO pacman -R --noconfirm "$PKG" || true ;;
-  esac
-  if command -v flatpak >/dev/null && flatpak info "$APP_ID" >/dev/null 2>&1; then
+  if [ "$has_pkg" = 1 ]; then
+    case $fam in
+      dnf)    $SUDO dnf remove -y "$PKG" || true ;;
+      apt)    $SUDO apt-get remove -y "$PKG" || true ;;
+      pacman) $SUDO pacman -R --noconfirm "$PKG" || true ;;
+    esac
+  fi
+  if [ "$has_flatpak" = 1 ]; then
     flatpak uninstall -y "$APP_ID" || true
   fi
   say "Done."

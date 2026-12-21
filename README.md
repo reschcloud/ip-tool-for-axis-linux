@@ -10,7 +10,7 @@ Not an official product of Axis Communications AB.
 
 You need Linux with GTK 4 and libadwaita ≥ 1.5 (Fedora, Ubuntu 24.04 or newer, Arch; x86_64
 or arm64). The script installs the package for your distribution – on Silverblue, Bazzite & co.
-the Flatpak bundle.
+or when the app is already installed as a Flatpak, it updates the Flatpak bundle.
 
 ```sh
 curl -fsSL https://github.com/reschcloud/ip-tool-for-axis-linux/releases/latest/download/install.sh | sh
