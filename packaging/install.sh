@@ -36,8 +36,10 @@ elif command -v apt-get >/dev/null; then fam=apt
 elif command -v pacman >/dev/null; then fam=pacman
 else fam=unknown; fi
 
-flatpak_installed() {
-  command -v flatpak >/dev/null 2>&1 && flatpak info "$APP_ID" >/dev/null 2>&1
+flatpak_scopes() {
+  command -v flatpak >/dev/null 2>&1 || return 0
+  if flatpak info --user "$APP_ID" >/dev/null 2>&1; then printf '%s\n' user; fi
+  if flatpak info --system "$APP_ID" >/dev/null 2>&1; then printf '%s\n' system; fi
 }
 
 pkg_installed() {
@@ -50,12 +52,15 @@ pkg_installed() {
   esac
 }
 
+flatpak_scopes=$(flatpak_scopes | tr '\n' ' ')
 has_flatpak=0
-if flatpak_installed; then has_flatpak=1; fi
+if [ -n "$flatpak_scopes" ]; then has_flatpak=1; fi
 has_pkg=0
 if pkg_installed; then has_pkg=1; fi
 
-if [ -z "$forced" ]; then
+if [ -n "$forced" ]; then
+  :
+else
   case $fam in ostree|unknown) app=flatpak ;; esac
   # An existing Flatpak installation is updated in place, also on Fedora/Ubuntu/Arch.
   if [ "$mode" = install ] && [ "$app" = pkg ] && [ "$has_flatpak" = 1 ]; then
@@ -63,8 +68,17 @@ if [ -z "$forced" ]; then
   fi
 fi
 
+need_sudo=0
+if [ "$app" = pkg ]; then need_sudo=1; fi
+if [ "$mode" = uninstall ]; then
+  if [ "$has_pkg" = 1 ]; then need_sudo=1; fi
+  case " $flatpak_scopes " in *" system "*) need_sudo=1 ;; esac
+fi
+if [ "$app" = flatpak ] && [ "$mode" = install ]; then
+  case " $flatpak_scopes " in *" system "*) need_sudo=1 ;; esac
+fi
 SUDO=""
-if [ "$app" = pkg ] || { [ "$mode" = uninstall ] && [ "$has_pkg" = 1 ]; }; then
+if [ "$need_sudo" = 1 ]; then
   if [ "$(id -u)" -eq 0 ]; then SUDO=""
   elif command -v sudo >/dev/null; then SUDO=sudo
   elif command -v run0 >/dev/null; then SUDO=run0
@@ -82,7 +96,12 @@ if [ "$mode" = uninstall ]; then
     esac
   fi
   if [ "$has_flatpak" = 1 ]; then
-    flatpak uninstall -y "$APP_ID" || true
+    for scope in $flatpak_scopes; do
+      case $scope in
+        user)   flatpak uninstall --user -y --noninteractive "$APP_ID" || true ;;
+        system) $SUDO flatpak uninstall --system -y --noninteractive "$APP_ID" || true ;;
+      esac
+    done
   fi
   say "Done."
   exit 0
@@ -101,9 +120,23 @@ get() { say "Downloading $1 …"; curl -fL --proto '=https' -o "$tmp/$1" "$BASE/
 
 if [ "$app" = flatpak ]; then
   command -v flatpak >/dev/null || die "flatpak is not installed"
-  flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
   get "$APP_ID.$arch.flatpak"
-  flatpak install --user -y --reinstall "$tmp/$APP_ID.$arch.flatpak" # --reinstall = update
+  # Update the installations that already exist; a fresh install is user-local.
+  if [ -n "$flatpak_scopes" ]; then
+    for scope in $flatpak_scopes; do
+      case $scope in
+        user)
+          flatpak install --user -y --noninteractive --reinstall "$tmp/$APP_ID.$arch.flatpak"
+          ;;
+        system)
+          $SUDO flatpak install --system -y --noninteractive --reinstall "$tmp/$APP_ID.$arch.flatpak"
+          ;;
+      esac
+    done
+  else
+    flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    flatpak install --user -y --noninteractive --reinstall "$tmp/$APP_ID.$arch.flatpak"
+  fi
 else
   case $fam in
     dnf)    ext=$arch.rpm ;;

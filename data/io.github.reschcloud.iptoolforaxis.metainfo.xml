@@ -45,6 +45,34 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.11.3" date="2026-12-22">
+      <description>
+        <p>The install script updates every existing Flatpak installation (user and system) in
+          place with quiet noninteractive output, and the Flatpak build reports the real
+          application version.</p>
+      </description>
+    </release>
+    <release version="0.11.2" date="2026-12-21">
+      <description>
+        <p>The install script updates existing Flatpak installations in place instead of
+          installing a system package next to them, and uninstalls only installations that are
+          actually present.</p>
+      </description>
+    </release>
+    <release version="0.11.1" date="2026-12-21">
+      <description>
+        <p>A larger maintenance release: opening and copying camera addresses, keyboard access
+          and adaptive list layout, clearer empty states, safer network and batch configuration,
+          and fixes for discovered devices, DNS addresses and memory/resource leaks.</p>
+      </description>
+    </release>
+    <release version="0.11.0" date="2026-12-15">
+      <description>
+        <p>Firmware updates show Axis's upgrade notes for AXIS OS 12 and 13, mark devices that
+          answer again with a green check, and recognise very old cameras instead of reporting
+          no VAPIX response.</p>
+      </description>
+    </release>
     <release version="0.10.1" date="2026-12-15">
       <description>
         <p>The firmware column is wide enough for the update hint, the "Manual cameras" dialog is
